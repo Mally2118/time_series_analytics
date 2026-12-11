@@ -11,6 +11,8 @@ import { Chart, History, ValidationChart, line } from './charts';
 import { Empty, ForecastTable, Metrics, Panel, SeriesMetrics, Table } from './components';
 import { Mathematics, Methodology } from './maths';
 
+declare const __GITHUB_PAGES__: boolean;
+
 const pages = [
   ['overview','Обзор',Gauge,'Анализ и прогнозирование экономических временных рядов'],
   ['upload','Загрузка данных',UploadCloud,'Выберите исходную таблицу и проверьте структуру ряда'],
@@ -228,5 +230,16 @@ function App(){
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<App/>);
+function PagesPreview(){
+  return <main>
+    <div className="page-title"><h1>TimeSeries Analytics</h1><p>Анализ и прогнозирование экономических временных рядов</p></div>
+    <Panel title="Запуск приложения">
+      <p>На GitHub Pages доступна методология проекта. Для загрузки данных, анализа и построения прогнозов запустите приложение с FastAPI по инструкции в README.</p>
+      <p><a href="https://github.com/Mally2118/time_series_analytics#readme">Исходный код и инструкция запуска</a></p>
+    </Panel>
+    <Methodology/>
+  </main>;
+}
+
+createRoot(document.getElementById('root')!).render(__GITHUB_PAGES__?<PagesPreview/>:<App/>);
 
