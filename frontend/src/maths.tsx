@@ -1,0 +1,131 @@
+import { useEffect, useState } from 'react';
+import katex from 'katex';
+import { api, fmt } from './types';
+import type { Bin, Config, Model, Result } from './types';
+import { Chart } from './charts';
+import { Metrics, Panel, Table } from './components';
+
+export function Formula({children}:{children:string}) {
+  return <div className="formula" dangerouslySetInnerHTML={{__html:katex.renderToString(children,{displayMode:true,throwOnError:false})}}/>;
+}
+
+const formulas = {
+  naive: [String.raw ` \hat y_{t|t-1}=y_{t-1},\qquad \hat y_{T+h|T}=y_T `],
+  holt: [
+    String.raw ` \hat y_{t|t-1}=\ell_{t-1}+b_{t-1} `,
+    String.raw ` \ell_t=\alpha y_t+(1-\alpha)(\ell_{t-1}+b_{t-1}) `,
+    String.raw ` b_t=\beta(\ell_t-\ell_{t-1})+(1-\beta)b_{t-1} `,
+    String.raw ` \hat y_{T+h|T}=\ell_T+hb_T `
+  ],
+  winters: [
+    String.raw ` \hat y_{t|t-1}=\ell_{t-1}+b_{t-1}+s_{t-m} `,
+    String.raw ` \ell_t=\alpha(y_t-s_{t-m})+(1-\alpha)(\ell_{t-1}+b_{t-1}) `,
+    String.raw ` b_t=\beta(\ell_t-\ell_{t-1})+(1-\beta)b_{t-1} `,
+    String.raw ` s_t=\gamma(y_t-\ell_{t-1}-b_{t-1})+(1-\gamma)s_{t-m} `,
+    String.raw ` \hat y_{T+h|T}=\ell_T+hb_T+s_{T-m+1+((h-1)\bmod m)} `
+  ]
+};
+const scale = String.raw ` \operatorname{MAE}=\frac{\sum|e_i|}{k},\quad
+  \operatorname{MSE}=\frac{\sum e_i^2}{k},\quad
+  \operatorname{RMSE}=\sqrt{\operatorname{MSE}},\quad
+  \operatorname{MAPE}=\frac{100}{k}\sum\left|\frac{e_i}{y_i}\right| `;
+const residualFormula = String.raw `e_t=y_t-\hat y_{t|t-1},\quad e_t^c=e_t-\bar e`;
+const quantileFormula = String.raw `[Q_{(1-c)/2}(Y_h^*),\,Q_{(1+c)/2}(Y_h^*)]`;
+
+export function ModelFormula({model}:{model:Model}) {
+  return <>{formulas[model].map(f=><Formula key={f}>{f}</Formula>)}
+    <p>{model==='naive'?'y — фактическое наблюдение, t — шаг внутри истории, T — конец истории, h — шаг вперёд. На первом наблюдении одношаговая ошибка не определена.':
+      'y — наблюдение, ŷ — прогноз, ℓ — сглаженный уровень, b — тренд на шаг, α и β — коэффициенты сглаживания. t — шаг внутри ряда, T — конец истории, h — шаг вперёд.'}
+    {model==='winters'&&' s — аддитивное сезонное состояние, γ — коэффициент его обновления, m — длина цикла. Первый прогноз использует первое начальное сезонное состояние.'}</p>
+    {model!=='naive'&&<>
+      <Formula>{String.raw` operatorname{SSE}=sum_{t=1}^{N}(y_t-hat y_{t|t-1})^2 `}</Formula>
+      <p>Statsmodels совместно оценивает коэффициенты сглаживания и начальные состояния минимизацией SSE одношаговых ошибок. Оптимизатор ограничивает β ≤ α и, для сезонной модели, γ ≤ 1 − α.</p>
+      <details><summary>Как задаются стартовые приближения</summary>
+        <p>При длине ряда меньше 10 + 2⌊m/2⌋ библиотека использует простой старт. Для Холта m = 0, начальный уровень равен первому наблюдению, тренд — разности первых двух наблюдений. Для Хольта–Уинтерса уровень равен среднему первого цикла, тренд — среднему межцикловому приращению на шаг, сезонные состояния — отклонения первого цикла от его среднего.</p>
+        <p>На более длинном ряде стартовая эвристика использует регрессию по первым десяти доступным наблюдениям. Для сезонной модели перед регрессией выделяется сезонность по отклонениям от центрированного скользящего среднего. В таблице показаны состояния, полученные после численной оптимизации.</p>
+      </details>
+    </>}
+  </>;
+}
+
+export function Methodology() {
+  return <div className="methodology">
+    <Panel title="Компоненты временного ряда"><p>Временной ряд — последовательность наблюдений, упорядоченных по времени. Тренд описывает долгосрочное направление изменений. Сезонность описывает повторяющиеся колебания с фиксированным периодом. Календарная частота задаёт возможную длину цикла. На странице анализа аддитивная декомпозиция оценивается скользящим средним, а ACF показывает связь ряда с его собственными лагами.</p></Panel>
+    <Panel title="Наивная модель"><p>Последнее наблюдение переносится на все будущие периоды. Эта модель служит базой сравнения.</p><ModelFormula model="naive"/></Panel>
+    <Panel title="Метод Холта"><p>Экспоненциальное сглаживание обновляет состояния с учётом текущего наблюдения. Метод Холта оценивает уровень и линейный тренд.</p><ModelFormula model="holt"/></Panel>
+    <Panel title="Метод Хольта–Уинтерса"><p>Аддитивная модель добавляет к уровню и тренду повторяющиеся сезонные сдвиги. Для обучения нужны минимум два полных цикла и запас наблюдений для оценки состояний.</p><ModelFormula model="winters"/></Panel>
+    <Panel title="Оценка точности и выбор модели"><p>Первые ⌊0,8N⌋ наблюдений используются для обучения, остальные — для проверки многошагового прогноза из одной точки. Перемешивание нарушает порядок времени и позволяет использовать будущие значения при обучении. После сравнения по MAE модель обучается на всей истории.</p>
+    <Formula>{scale}</Formula><p>Здесь k — размер проверки, e — разность факта и прогноза. MAE усредняет абсолютные отклонения, MSE — квадраты отклонений, RMSE возвращает ошибку к исходной шкале. MAPE измеряется в процентах и требует ненулевых фактических значений. Значения около нуля делают MAPE нестабильной.</p></Panel>
+    <Panel title="Прогнозные интервалы и ограничения"><Formula>{residualFormula}</Formula><Formula>{quantileFormula}</Formula>
+    <p>Интервал описывает неопределённость отдельного будущего наблюдения на каждом шаге. Для каждой из 5000 траекторий ошибки выбираются с возвращением из центрированных остатков. Наивная модель накапливает ошибки, а модели сглаживания обновляют уровень, тренд и сезонность по смоделированному наблюдению. Квантили берутся отдельно на каждом шаге.</p>
+    <p>Бутстрэп предполагает независимые ошибки с устойчивым распределением. Покрытие зависит от автокорреляции, изменчивости дисперсии и структурных сдвигов. Интервалы условны на оценённых параметрах. Модели используют один регулярный ряд, аддитивную сезонность и линейный тренд. Внешние факторы и ограничения диапазона не моделируются.</p></Panel>
+    <Panel title="Источники"><ul>
+      <li><a href="https://otexts.com/fpp3/exponential-smoothing.html" target="_blank" rel="noreferrer">Hyndman, Athanasopoulos. Forecasting: Principles and Practice. Экспоненциальное сглаживание</a></li>
+      <li><a href="https://otexts.com/fpp3/toolbox.html" target="_blank" rel="noreferrer">Hyndman, Athanasopoulos. Оценка точности, проверка и прогнозные интервалы</a></li>
+      <li><a href="https://www.statsmodels.org/stable/generated/statsmodels.tsa.holtwinters.HoltWintersResults.simulate.html" target="_blank" rel="noreferrer">Statsmodels. Рекурсивное моделирование аддитивных инноваций</a></li>
+    </ul></Panel>
+  </div>;
+}
+
+export function Mathematics({result,config,busy,onModel}:{result:Result;config:Config;busy:boolean;onModel:(m:Model)=>void}) {
+  const [step,setStep]=useState(1);
+  const [bins,setBins]=useState<Bin[]>([]);
+  const [issue,setIssue]=useState('');
+  const d=result.details;
+  const row=result.forecast[step-1];
+  const component=d.components[step-1];
+  const score=result.comparison.scores.find(s=>s.id===result.model)!;
+  useEffect(()=>{
+    const controller=new AbortController();
+    setBins([]);setIssue('');
+    api<{histogram:Bin[]}>('/calculations/'+result.id+'?step='+step,{signal:controller.signal})
+      .then(data=>setBins(data.histogram)).catch(e=>{if(!controller.signal.aborted)setIssue(e.message);});
+    return ()=>controller.abort();
+  },[result.id,step]);
+  const seasonal=result.model==='winters';
+  const smooth=result.model!=='naive';
+  const subs = smooth ? fmt(component.base)+' + '+step+' × ('+fmt(d.final.trend)+')'+(seasonal?' + ('+fmt(component.seasonal)+')':'') : fmt(component.base);
+  const stateFields = ['date','actual',...(smooth?['level','trend']:[]),...(seasonal?['seasonal']:[]),'point','error'];
+  return <>
+    <Panel title="Модель и прогнозный период"><div className="fields">
+    <label>Модель<select value={result.model} disabled={busy} onChange={e=>onModel(e.target.value as Model)}>
+      {result.comparison.scores.map(s=><option key={s.id} value={s.id} disabled={!!s.excluded}>{config.models[s.id]}</option>)}
+    </select></label>
+    <label>Прогнозный период<select value={step} onChange={e=>setStep(Number(e.target.value))}>
+      {result.forecast.map((r,i)=><option key={r.date} value={i+1}>{i+1} · {r.date}</option>)}
+    </select></label></div></Panel>
+    <Panel title="Формулы и оценённые состояния">
+      <ModelFormula model={result.model}/>
+      <Metrics items={[[ 'SSE по истории',d.sse],...(smooth?[
+        ['α',d.params.alpha],['β',d.params.beta],['Начальный уровень',d.initial.level],
+        ['Начальный тренд',d.initial.trend],['Последний уровень',d.final.level],['Последний тренд',d.final.trend],
+      ] as [string,number|undefined][]:[['Последнее наблюдение',d.final.last]] as [string,number][]),
+      ...(seasonal?[['γ',d.params.gamma],['Сезонный период',d.period]] as [string,number|null][]:[])]}/>
+      {seasonal&&<Table headers={['Позиция в цикле','Начальное состояние','Конечное состояние']}
+        rows={d.initial.seasonal!.map((n,i)=>[i+1,n,d.final.seasonal![i]])}/>}
+      <h3>Подстановка для {row.date}</h3><div className="substitution">{subs} = <strong>{fmt(row.point)}</strong></div>
+      <p className="muted">Уровень, тренд и сезонное состояние берутся из последних состояний модели, обученной на всей истории. В таблице показаны состояния после обработки соответствующего наблюдения. В подстановке значения округлены для отображения.</p>
+    </Panel>
+    <Panel title="Одношаговые расчёты по истории"><Table
+      headers={['Дата','Факт',...(smooth?['Уровень','Тренд']:[]),...(seasonal?['Сезонность']:[]),'Одношаговый прогноз','Ошибка']}
+      rows={d.states.map(r=>stateFields.map(key=>r[key]))}/></Panel>
+    <Panel title="Бутстрэп остатков"><Formula>{residualFormula}</Formula><Formula>{quantileFormula}</Formula>
+      <Metrics items={[[ 'Средний остаток',d.residual_mean],['Симуляции',d.paths],['Начальное число',result.seed],
+        ['Уровень',Math.round(result.confidence*100)+'%'],['Нижний квантиль',d.quantiles[0]],['Верхний квантиль',d.quantiles[1]],
+        ['Нижняя граница',row.lower],['Верхняя граница',row.upper]]}/>
+      <p>Прогнозный интервал характеризует разброс будущих наблюдений. Покрытие зависит от устойчивости распределения остатков и их зависимости во времени.</p>
+      {issue?<p role="alert">{issue}</p>:bins.length?<Chart labels={bins.map(b=>fmt(b.lower)+' – '+fmt(b.upper))}
+        series={[{type:'bar',name:'Траектории',data:bins.map(b=>b.count)}]} zoom={false} label="Гистограмма смоделированных прогнозных значений"/>:<p>Загрузка гистограммы…</p>}
+      <details><summary>Центрированные остатки</summary><Table headers={['Дата','Исходный остаток','Центрированный остаток']}
+        rows={d.states.filter(r=>r.error!=null).map((r,i)=>[r.date,r.error,d.centered[i]])}/></details>
+    </Panel>
+    <Panel title="Ошибки на проверочной выборке"><Formula>{scale}</Formula>
+      <p className="substitution">MAE = {fmt(score.absolute_sum)} / {score.validation!.length} = {fmt(score.mae)}<br/>
+        MSE = {fmt(score.square_sum)} / {score.validation!.length} = {fmt(score.mse)}<br/>
+        RMSE = √({fmt(score.mse)}) = {fmt(score.rmse)}</p>
+      <Table headers={['Дата','Факт','Прогноз','Ошибка','Абсолютная ошибка','Квадрат ошибки']}
+        rows={score.validation!.map(r=>[r.date,r.actual,r.point,r.error,r.absolute,r.square])}/>
+    </Panel>
+  </>;
+}
+
