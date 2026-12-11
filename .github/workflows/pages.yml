@@ -53,7 +53,7 @@ jobs:
             if curl -fsS "$ANALYTICS_URL" >/dev/null; then break; fi
             sleep 1
           done
-          npm run test:browser -- pages.spec.ts differential.spec.ts
+          npm run test:browser -- pages.spec.ts differential.spec.ts metric-help.spec.ts
       - uses: actions/upload-pages-artifact@v3
         with:
           path: frontend/dist

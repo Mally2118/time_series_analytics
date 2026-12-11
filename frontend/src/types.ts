@@ -9,11 +9,12 @@ export type Dataset = {
     mean:number; median:number; min:number; max:number; std:number; variance:number; change:number; relative:number|null};
   acf:number[]|null; decomposition:Record<'trend'|'seasonal'|'resid',(number|null)[]>|null;
   diagnostics?:{intercept:number;r2:number|null;seasonal_strength:number|null;outliers:string[]};
+  explanation?:Record<string,number>;
 };
 export type ForecastRow = {date:string;point:number;lower:number;upper:number};
 export type ValidationRow = {date:string;actual:number;point:number;error:number;absolute:number;square:number};
 export type Score = {id:Model;excluded?:string;mae?:number;mse?:number;rmse?:number;mape?:number|null;
-  absolute_sum?:number;square_sum?:number;validation?:ValidationRow[]};
+  absolute_sum?:number;square_sum?:number;relative_sum?:number|null;validation?:ValidationRow[]};
 export type Comparison = { split:number; scores:Score[]; winner:Model };
 export type Settings = {horizon:number; confidence:number; model:Model|'auto'; seed:number};
 export type Details = {
@@ -21,8 +22,10 @@ export type Details = {
   final:{last:number;level?:number;trend?:number;seasonal?:number[]};
   states:Row[]; sse:number; period:number|null; components:{step:number;base:number;trend:number;seasonal:number}[];
   residual_mean:number; centered:number[]; quantiles:number[]; paths:number;
+  residual_sum?:number;
+  quantileNeighbors?:{leftRank:number;rightRank:number;weight:number;left:number;right:number}[][];
   optimization?:{method:string;converged:boolean;iterations:number;level:number;trend:number;seasonal:number[]}|null;
-  diagnostics?:{acf:number[];lag:number;q:number;p:number}|null;
+  diagnostics?:{acf:number[];lag:number;q:number;p:number;cross?:number;total?:number}|null;
 };
 export type Result = {id:string;model:Model;choice?:Settings['model'];trajectory?:number[];reason:string;mae:number;confidence:number;horizon:number;seed:number;
   forecast:ForecastRow[];details:Details;comparison:Comparison};

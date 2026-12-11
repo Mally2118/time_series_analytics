@@ -170,11 +170,17 @@ def describe(series, offset, period):
     variation = y[-1] - y[0]
     decomposition = None
     seasonal_strength = None
+    seasonal_audit = {}
     if period and n >= 2 * period:
         parts = seasonal_decompose(y, model="additive", period=period)
         mask = np.isfinite(parts.resid)
         noise = parts.resid[mask]
         denominator = np.var(noise + parts.seasonal[mask])
+        seasonal_audit = {"varResid": float(np.var(noise)), "varSeasonResid": float(denominator)}
+        detrended = y - parts.trend
+        phase_means = np.array([np.nanmean(detrended[j::period]) for j in range(period)])
+        seasonal_audit.update({f"phase{j}": float(mean) for j,mean in enumerate(phase_means)})
+        seasonal_audit["phaseMean"] = float(phase_means.mean())
         if denominator > 0 and np.ptp(y):
             seasonal_strength = float(max(0, 1 - np.var(noise) / denominator))
         decomposition = {key: [float(v) if np.isfinite(v) else None for v in getattr(parts, key)]
@@ -182,9 +188,12 @@ def describe(series, offset, period):
     name = offset.rule_code.split("-")[0]
     fitted = intercept + slope * x
     total = np.sum((y - y.mean()) ** 2)
+    trend_sse = np.sum((y - fitted) ** 2)
     median = np.median(y - fitted)
     mad = np.median(np.abs(y - fitted - median))
     outliers = np.flatnonzero(np.abs(y - fitted - median) > 3.5 * mad / .67448975) if mad > 0 else []
+    median_values = np.partition(y, ((n-1)//2, n//2))[[(n-1)//2, n//2]]
+    centered = y - y.mean()
     with np.errstate(over="ignore"):
         relative = float((variation / y[0]) * 100) if y[0] else None
     return {
@@ -196,7 +205,13 @@ def describe(series, offset, period):
                   "std": float(y.std(ddof=1)), "variance": float(y.var(ddof=1)),
                   "change": float(variation), "relative": relative if relative is None or np.isfinite(relative) else None},
         "trend": fitted.tolist(), "slope": float(slope), "decomposition": decomposition,
-        "diagnostics": {"intercept": float(intercept), "r2": float(1 - np.sum((y-fitted)**2)/total) if total else None,
+        "explanation": {"sum": float(np.sum(y)), "total": float(total), "trendSse": float(trend_sse),
+                        "meanTime": float(x.mean()), "timeSquares": float(np.sum((x-x.mean())**2)),
+                        "cross": float(np.dot(x-x.mean(),y-y.mean())), "medianLeft": float(median_values[0]),
+                        "medianRight": float(median_values[1]), "mad": float(mad), "medianResid": float(median),
+                        "threshold": float(3.5 * mad / .67448975),
+                        "acfCross": float(np.dot(centered[1:],centered[:-1])), **seasonal_audit},
+        "diagnostics": {"intercept": float(intercept), "r2": float(1 - trend_sse/total) if total else None,
                         "seasonal_strength": seasonal_strength, "outliers": [dates[i] for i in outliers]},
         "acf": acf(y, nlags=min(40, n - 1), fft=True).tolist() if np.ptp(y) else None,
     }

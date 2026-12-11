@@ -10,6 +10,9 @@ import type { Comparison, Config, Dataset, Model, Preview, Result, Settings } fr
 import { Chart, History, ValidationChart, line } from './charts';
 import { Empty, ForecastTable, Metrics, Panel, SeriesMetrics, Table } from './components';
 import { Mathematics, Methodology } from './maths';
+import { MetricHelp } from './MetricHelp';
+import { seriesHelp } from './metricDefinitions';
+import { forecastHelp, intervalSettings, residualHelp, sampleHelp, scoreHelp } from './modelHelp';
 
 import { browserMode, cancelClient, clearClient, restoreClient } from './client';
 import { loadState, saveState } from './storage';
@@ -122,6 +125,17 @@ function App(){
       <span className="demo-icon"><Icon size={20}/></span><span>{item.name}</span>
     </button>;
   });
+  const seriesExplanations=data?seriesHelp(data):{};
+  const forecastExplanations=result?forecastHelp(result):{};
+  const residualExplanations=result?residualHelp(result):null;
+  const resultScore=result?.comparison.scores.find(s=>s.id===result.model);
+  const sampleExplanations=data?sampleHelp(data,comparison?.split,result?.horizon):null;
+  const settingsExplanations=intervalSettings(settings.confidence,settings.seed);
+  const keys={'MAE':'mae','RMSE':'rmse','MSE':'mse','MAPE, %':'mape','Δ MAE к наивной, %':'delta'} as const;
+  const comparisonMetric=(label:string,i?:number)=>{
+    const key=keys[label as keyof typeof keys];
+    if(key)return scoreHelp(key,i==null?undefined:comparison?.scores[i],comparison?.scores.find(s=>s.id==='naive'));
+  };
   let content:ReactNode;
   if(page==='overview'){
     content=<>
@@ -130,7 +144,7 @@ function App(){
         <button className="primary" onClick={()=>go('upload')}><UploadCloud size={18}/> Загрузить данные</button>
       </section>
       {data&&<SeriesMetrics data={data}/>}
-      {result&&config&&<Metrics items={[[ 'Модель',config.models[result.model]],['MAE на проверке',result.mae],
+      {result&&config&&<Metrics help={{...forecastExplanations,'MAE на проверке':scoreHelp('mae',resultScore),...(sampleExplanations?{'Горизонт':sampleExplanations.horizon}:{})}} items={[[ 'Модель',config.models[result.model]],['MAE на проверке',result.mae],
         ['Горизонт',result.horizon],['Уровень интервала',Math.round(result.confidence*100)+'%']]}/>}
       <Panel title="Динамика временного ряда">
         {data?<History data={data} result={result}/>:<Empty go={()=>go('upload')}/>}
@@ -183,29 +197,30 @@ function App(){
   }else if(page==='analysis'){
     const s=data.stats;
     content=<><SeriesMetrics data={data}/><button className="primary" onClick={()=>go('forecast')}>Перейти к автоматическому прогнозу</button>
-      <Panel title="Описательная статистика"><Metrics items={[[ 'Среднее',s.mean],['Медиана',s.median],['Минимум',s.min],
+      <Panel title="Описательная статистика"><Metrics help={{...seriesExplanations,'Календарная сетка':seriesExplanations['Частота']}} items={[[ 'Среднее',s.mean],['Медиана',s.median],['Минимум',s.min],
         ['Максимум',s.max],['Стандартное отклонение',s.std],['Выборочная дисперсия',s.variance],
         ['Абсолютное изменение',s.change],['Относительное изменение',s.relative==null?null:fmt(s.relative)+'%'],
         ['Возможный сезонный цикл',s.period],['Календарная сетка',s.freq]]}/>
         <p className="muted">Календарный цикл задаёт возможную длину сезона. Его наличие в данных оценивают по графикам и качеству прогноза.</p>
       </Panel>
-      <Panel title="Исходный ряд и линейный тренд" extra={<span className="muted small">{fmt(data.slope)} за период</span>}><History data={data} trend/>
+      <Panel title="Исходный ряд и линейный тренд" extra={<span className="muted small">{fmt(data.slope)} за период <MetricHelp help={seriesExplanations['Наклон']}/></span>}><History data={data} trend/>
         {data.diagnostics&&<>
-          <p>МНК: ŷ(t) = {fmt(data.diagnostics.intercept)} + ({fmt(data.slope)}) × t, где первый период имеет t = 0.</p>
-          <p>R² = {fmt(data.diagnostics.r2)}. Это доля разброса ряда, объяснённая линейным трендом. Для постоянного ряда показатель не определён.</p>
-          <p>Сила сезонности: {fmt(data.diagnostics.seasonal_strength)}. При наличии декомпозиции оценка равна max(0, 1 − Var(остаток) / Var(сезонность + остаток)). Значения ближе к 1 означают более выраженную сезонную составляющую.</p>
-          <p>Потенциальные выбросы по робастному порогу 3,5 MAD после удаления линейного тренда: {data.diagnostics.outliers.length?data.diagnostics.outliers.slice(0,12).join(', ')+' (всего '+data.diagnostics.outliers.length+')':'не отмечены'}. Исходные значения сохранены.</p>
+          <p>МНК: ŷ(t) = {fmt(data.diagnostics.intercept)} <MetricHelp help={seriesExplanations['Свободный член']}/> + ({fmt(data.slope)}) <MetricHelp help={seriesExplanations['Наклон']}/> × t, где первый период имеет t = 0.</p>
+          <p>R² <MetricHelp help={seriesExplanations['R²']}/> = {fmt(data.diagnostics.r2)}. Это доля разброса ряда, объяснённая линейным трендом. Для постоянного ряда показатель не определён.</p>
+          <p>Сила сезонности <MetricHelp help={seriesExplanations['Сила сезонности']}/>: {fmt(data.diagnostics.seasonal_strength)}. Значения ближе к 1 означают более выраженную сезонную составляющую.</p>
+          <p>Потенциальные выбросы <MetricHelp help={seriesExplanations['Потенциальные выбросы']}/> после удаления линейного тренда: {data.diagnostics.outliers.length?data.diagnostics.outliers.slice(0,12).join(', ')+' (всего '+data.diagnostics.outliers.length+')':'не отмечены'}. Исходные значения сохранены.</p>
         </>}
         {s.count<20&&<p>История короткая. Оценки тренда, качества прогноза и свойств ошибок могут быть нестабильными.</p>}
       </Panel>
       {data.decomposition?<Panel title="Аддитивная декомпозиция">
         {([['trend','Тренд'],['seasonal','Сезонная составляющая'],['resid','Остатки']] as const).map(([key,title])=>
-          <div key={key}><h3>{title}</h3><Chart labels={data.dates} series={[line(title,data.decomposition![key])]} label={title}/></div>)}
+          <div key={key}><h3>{title} <MetricHelp help={seriesExplanations[title]}/></h3><Chart labels={data.dates} series={[line(title,data.decomposition![key])]} label={title}/></div>)}
       </Panel>:<Panel title="Аддитивная декомпозиция"><p className="muted">Требуются заданный сезонный период и минимум два полных цикла.</p></Panel>}
-      <Panel title="Автокорреляционная функция">{data.acf?<Chart label="Автокорреляции по лагам" labels={data.acf.map((_,i)=>i)}
+      <Panel title="Автокорреляционная функция" help={seriesExplanations['Автокорреляционная функция']}>{data.acf?<Chart label="Автокорреляции по лагам" labels={data.acf.map((_,i)=>i)}
         series={[{name:'ACF',type:'bar',data:data.acf}]} zoom={false}/>:<p>Для постоянного ряда автокорреляция не определена.</p>}</Panel>
       {result&&<Panel title={'Диагностика остатков · '+config.models[result.model]}>
-        {result.details.diagnostics?<><p>Льюнг — Бокс: Q = {fmt(result.details.diagnostics.q)}, лагов {result.details.diagnostics.lag}, p ≈ {fmt(result.details.diagnostics.p)}. {result.details.diagnostics.p<.05?'Есть признаки зависимости остатков.':'На уровне 5% тест не выявил существенной зависимости.'} p-значение ориентировочное, без поправки на оценивание параметров.</p>
+        {result.details.diagnostics?<><p>Льюнг — Бокс: Q <MetricHelp help={residualExplanations?.q}/> = {fmt(result.details.diagnostics.q)}, лагов <MetricHelp help={residualExplanations?.lag}/> {result.details.diagnostics.lag}, p <MetricHelp help={residualExplanations?.p}/> ≈ {fmt(result.details.diagnostics.p)}. {result.details.diagnostics.p<.05?'Есть признаки зависимости остатков.':'На уровне 5% тест не выявил существенной зависимости.'} p-значение ориентировочное, без поправки на оценивание параметров.</p>
+          <h3>ACF остатков <MetricHelp help={residualExplanations?.acf}/></h3>
           <Chart label="ACF остатков" labels={result.details.diagnostics.acf.map((_,i)=>i)} series={[{type:'bar',name:'ACF',data:result.details.diagnostics.acf}]} zoom={false}/></>:
           <p>Для диагностики нужны минимум 15 непостоянных остатков.</p>}
       </Panel>}
@@ -213,29 +228,31 @@ function App(){
   }else if(page==='forecast'){
     content=<><Panel title="Параметры прогноза"><p>{data.valueName}{data.units?' · '+data.units:''} · {data.stats.start} — {data.stats.end} · {data.stats.frequency}</p><form onSubmit={build}>
       <div className="fields">
-        <label>Горизонт, периодов<input type="number" min={1} max={config.maxHorizon} required value={Number.isNaN(settings.horizon)?'':settings.horizon}
+        <label><span>Горизонт, периодов <MetricHelp help={sampleHelp(data,undefined,Number.isFinite(settings.horizon)?settings.horizon:undefined).horizon}/></span><input aria-label="Горизонт, периодов" type="number" min={1} max={config.maxHorizon} required value={Number.isNaN(settings.horizon)?'':settings.horizon}
           onChange={e=>setSettings({...settings,horizon:e.target.valueAsNumber})}/></label>
-        <label>Уровень интервала<select value={settings.confidence} onChange={e=>setSettings({...settings,confidence:Number(e.target.value)})}>
+        <label><span>Уровень интервала <MetricHelp help={settingsExplanations['Уровень интервала']}/></span><select aria-label="Уровень интервала" value={settings.confidence} onChange={e=>setSettings({...settings,confidence:Number(e.target.value)})}>
           {[.8,.9,.95,.99].map(c=><option key={c} value={c}>{Math.round(c*100)}%</option>)}</select></label>
         <label>Модель<select value={settings.model} onChange={e=>setSettings({...settings,model:e.target.value as Settings['model']})}>
           <option value="auto">Автоматически по MAE</option>{Object.entries(config.models).map(([key,name])=><option key={key} value={key}>{name}</option>)}</select></label>
-        <label>Начальное число<input type="number" min={0} max={4294967295} required value={Number.isNaN(settings.seed)?'':settings.seed}
+        <label><span>Начальное число <MetricHelp help={settingsExplanations['Начальное число']}/></span><input aria-label="Начальное число" type="number" min={0} max={4294967295} required value={Number.isNaN(settings.seed)?'':settings.seed}
           onChange={e=>setSettings({...settings,seed:e.target.valueAsNumber})}/></label>
       </div>
       <button className="primary" disabled={!!busy}><TrendingUp size={17}/> Построить прогноз</button>
     </form></Panel>
     {result&&<>
       {JSON.stringify(settings)!==JSON.stringify(applied)&&<p className="notice">Показан прежний прогноз. Выполните расчёт, чтобы применить новые настройки.</p>}
-      <Panel title={'Прогноз · '+config.models[result.model]} extra={<span className="small muted">MAE {fmt(result.mae)} · {result.horizon} периодов</span>}>
-        <p>{result.reason}</p><p>Проверка: {data.stats.count-result.comparison.split} периодов. Будущий прогноз: {result.horizon} периодов, {result.forecast[0].date} — {result.forecast.at(-1)!.date}. Интервал {Math.round(result.confidence*100)}%.</p><History data={data} result={result}/>
+      <Panel title={'Прогноз · '+config.models[result.model]} help={forecastExplanations['Модель']} extra={<span className="small muted">MAE <MetricHelp help={scoreHelp('mae',resultScore)}/> {fmt(result.mae)} · {result.horizon} периодов <MetricHelp help={sampleExplanations?.horizon}/></span>}>
+        <p>{result.reason}</p><p>Проверка <MetricHelp help={sampleExplanations?.test}/>: {data.stats.count-result.comparison.split} периодов. Будущий прогноз: {result.horizon} периодов, {result.forecast[0].date} — {result.forecast.at(-1)!.date}. Интервал <MetricHelp help={forecastExplanations['Уровень интервала']}/> {Math.round(result.confidence*100)}%.</p><History data={data} result={result}/>
         <p className="muted">Полоса показывает неопределённость будущего наблюдения на каждом шаге. Фактическое покрытие зависит от свойств остатков модели.</p>
       </Panel><ForecastTable result={result}/>
     </>}</>;
   }else if(page==='compare'){
     content=comparison?<><Panel title="Проверочная выборка" extra={<span className="small muted">Отбор по MAE</span>}>
       <p>Первые {comparison.split} наблюдений использованы для обучения, следующие {data.stats.count-comparison.split} — для проверки. Лучший результат у модели «{config.models[comparison.winner]}».</p>
-      <p>Обучение: {data.stats.start} — {data.dates[comparison.split-1]}. Проверка: {data.dates[comparison.split]} — {data.stats.end}. MAE используется при выборе модели. Итоговое обучение использует все {data.stats.count} наблюдений.</p>
+      <p>Обучение <MetricHelp help={sampleExplanations?.train}/>: {data.stats.start} — {data.dates[comparison.split-1]}. Проверка <MetricHelp help={sampleExplanations?.test}/>: {data.dates[comparison.split]} — {data.stats.end}. MAE используется при выборе модели. Итоговое обучение использует все {data.stats.count} наблюдений.</p>
       <Table headers={['Модель','MAE','RMSE','MSE','MAPE, %','Δ MAE к наивной, %','Результат']}
+        help={Object.fromEntries(Object.keys(keys).map(label=>[label,comparisonMetric(label)!]))}
+        cellHelp={(i,label)=>comparisonMetric(label,i)}
         rows={comparison.scores.map(s=>{const base=comparison.scores.find(r=>r.id==='naive')?.mae;
           return [config.models[s.id],s.mae,s.rmse,s.mse,s.mape,base&&s.mae!=null?100*(s.mae/base-1):null,s.excluded??(s.id===comparison.winner?'Минимальная MAE':s.id==='naive'?'Базовая модель':'Рассчитано')];})}/>
       <p className="muted">MAPE не определяется при нулевых фактических значениях.</p>
@@ -252,7 +269,7 @@ function App(){
         <button className="primary" disabled={!!busy} onClick={()=>void run('Сравнение моделей…',async()=>setComparison(await api<Comparison>('/compare',post())))}>
           Сравнить модели</button></Panel>;
   }else{
-    content=audit?<Mathematics key={audit.id} result={audit} config={config} busy={!!busy} onModel={calculateModel}/>:
+    content=audit?<Mathematics key={audit.id} result={audit} config={config} data={data} busy={!!busy} onModel={calculateModel}/>:
       <Panel><Empty forecast go={()=>go('forecast')}/></Panel>;
   }
   const descriptor=pages.find(([id])=>id===page)!;

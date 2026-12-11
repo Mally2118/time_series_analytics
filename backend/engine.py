@@ -78,10 +78,12 @@ def evaluate(series, period):
             squares = error ** 2
             mse = float(squares.mean())
             with np.errstate(over="ignore"):
-                mape = float(np.mean(absolute / np.abs(actual)) * 100) if np.all(actual != 0) else None
+                relative = absolute / np.abs(actual) if np.all(actual != 0) else None
+                mape = float(np.mean(relative) * 100) if relative is not None else None
             entry.update(mae=float(absolute.mean()), mse=mse, rmse=float(np.sqrt(mse)),
                          mape=mape if mape is None or np.isfinite(mape) else None,
                          absolute_sum=float(absolute.sum()), square_sum=float(squares.sum()),
+                         relative_sum=float(relative.sum()) if mape is not None and np.isfinite(mape) else None,
                          validation=[{"date": date, "actual": a, "point": p, "error": e,
                                       "absolute": ab, "square": sq}
                                      for date, a, p, e, ab, sq in zip(
@@ -135,7 +137,9 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
         lag = min(10, len(errors)//5)
         lb = acorr_ljungbox(errors, lags=[lag]).iloc[0]
         diagnostics = {"acf": acf(errors, nlags=min(40, len(errors)-1)).tolist(), "lag": lag,
-                       "q": float(lb.lb_stat), "p": float(lb.lb_pvalue)}
+                       "q": float(lb.lb_stat), "p": float(lb.lb_pvalue),
+                       "cross": float(np.dot(residuals[1:],residuals[:-1])),
+                       "total": float(np.dot(residuals,residuals))}
     rng = np.random.default_rng(seed)
     innovations = rng.choice(residuals, size=(horizon, PATHS), replace=True)
     simulations = fitted.simulations(innovations)
@@ -143,6 +147,15 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
         raise ValueError("Получены нечисловые результаты. Проверьте масштаб ряда.")
     quantiles = [(1 - confidence) / 2, (1 + confidence) / 2]
     low, high = np.quantile(simulations, quantiles, axis=1)
+    fractional_ranks = np.asarray(quantiles) * (PATHS - 1)
+    left = np.floor(fractional_ranks).astype(int)
+    right = np.ceil(fractional_ranks).astype(int)
+    partition = np.partition(simulations, np.unique(np.r_[left, right]), axis=1)
+    quantile_neighbors = [[
+        {"leftRank": int(a) + 1, "rightRank": int(b) + 1, "weight": float(rank-a),
+         "left": float(path[a]), "right": float(path[b])}
+        for a,b,rank in zip(left,right,fractional_ranks)
+    ] for path in partition]
     dates = dates_json(pd.date_range(series.index[-1], periods=horizon + 1, freq=offset)[1:])
     final = details["final"]
     components = [{"step": h, "base": final.get("level", final["last"]),
@@ -156,7 +169,9 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
         "forecast": [{"date": date, "point": p, "lower": lo, "upper": hi}
                      for date, p, lo, hi in zip(dates, points.tolist(), low.tolist(), high.tolist())],
         "details": {**details, "components": components, "residual_mean": mean,
+                    "residual_sum": float(errors.sum()),
                     "centered": residuals.tolist(), "quantiles": quantiles, "paths": PATHS,
+                    "quantileNeighbors": quantile_neighbors,
                     "diagnostics": diagnostics},
     }
     return result, simulations
