@@ -8,7 +8,6 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
-import numpy as np
 import pandas as pd
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -227,7 +226,7 @@ def predict(params: ForecastParams, request: Request, response: Response):
         except (OverflowError, pd.errors.OutOfBoundsDatetime) as exc:
             raise ValueError("Горизонт выходит за пределы допустимых дат.") from exc
         result["id"] = uuid4().hex
-        histograms = [np.histogram(path, bins=25) for path in simulations]
+        histograms = [engine.histogram_counts(path) for path in simulations]
         if len(record["results"]) >= 5:
             del record["results"][next(iter(record["results"]))]
         record["results"][result["id"]] = result, histograms, signature

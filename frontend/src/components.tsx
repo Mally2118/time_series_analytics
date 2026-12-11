@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { ArrowDownToLine, FileUp, LineChart } from 'lucide-react';
 import type { Cell, Dataset, Result } from './types';
 import { fmt } from './types';
+import { browserMode, downloadResult } from './client';
 
 export function Panel({title,extra,children}:{title?:string;extra?:ReactNode;children:ReactNode}) {
   return <section className="panel">{(title||extra)&&<div className="panel-head"><h2>{title}</h2>{extra}</div>}{children}</section>;
@@ -32,8 +33,15 @@ export function Empty({go,forecast=false}:{go:()=>void;forecast?:boolean}) {
   </div>;
 }
 export function ForecastTable({result}:{result:Result}) {
+  const [exporting,setExporting]=useState(false);
+  const [error,setError]=useState('');
   return <Panel title="Прогнозные значения" extra={<div className="actions">
-    {['xlsx','csv'].map(kind=><a key={kind} className="button" href={'/api/export/'+result.id+'/'+kind} download><ArrowDownToLine size={16}/> {kind==='xlsx'?'Excel':'CSV'}</a>)}</div>}>
+    {['xlsx','csv'].map(kind=>browserMode?<button key={kind} disabled={exporting} onClick={async()=>{
+      setExporting(true);setError('');
+      try{await downloadResult(result,kind);}catch(e){setError(String(e));}finally{setExporting(false);}
+    }}><ArrowDownToLine size={16}/> {kind==='xlsx'?'Excel':'CSV'}</button>:
+      <a key={kind} className="button" href={'/api/export/'+result.id+'/'+kind} download><ArrowDownToLine size={16}/> {kind==='xlsx'?'Excel':'CSV'}</a>)}</div>}>
+    {error&&<p role="alert">{error}</p>}
     <Table key={result.id} headers={['Дата','Точечный прогноз','Нижняя граница','Верхняя граница']}
       rows={result.forecast.map(r=>[r.date,r.point,r.lower,r.upper])}/>
   </Panel>;

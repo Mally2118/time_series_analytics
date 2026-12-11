@@ -3,6 +3,8 @@ WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ .
+COPY backend/ ../backend/
+COPY examples/ ../examples/
 RUN npm run build
 
 FROM python:3.14-slim

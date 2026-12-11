@@ -11,7 +11,8 @@ import { Chart, History, ValidationChart, line } from './charts';
 import { Empty, ForecastTable, Metrics, Panel, SeriesMetrics, Table } from './components';
 import { Mathematics, Methodology } from './maths';
 
-declare const __GITHUB_PAGES__: boolean;
+import { browserMode, cancelClient, clearClient, restoreClient } from './client';
+import { loadState, saveState } from './storage';
 
 const pages = [
   ['overview','Обзор',Gauge,'Анализ и прогнозирование экономических временных рядов'],
@@ -40,15 +41,34 @@ function App(){
   const [busy,setBusy]=useState('');
   const [error,setError]=useState('');
   const [drag,setDrag]=useState(false);
+  const [header,setHeader]=useState(1);
+  const [units,setUnits]=useState('');
+  const [ready,setReady]=useState(!browserMode);
+  const [metric,setMetric]=useState<'mae'|'rmse'|'mse'|'mape'>('mae');
+  const [applied,setApplied]=useState<Settings|null>(null);
   const lock=useRef(false);
   const picker=useRef<HTMLInputElement>(null);
 
   useEffect(()=>{
-    api<Config>('/config').then(setConfig).catch(e=>setError(e.message));
+    if(browserMode){
+      loadState().then(saved=>{
+        if(saved){
+          const {data,comparison,result,audit,settings}=saved;
+          restoreClient(data,comparison,result,audit);
+          setData(data);setComparison(comparison);setResult(result);setAudit(audit);setSettings(settings);
+          if(result)setApplied({horizon:result.horizon,confidence:result.confidence,model:result.choice??result.model,seed:result.seed});
+        }
+      }).catch(e=>setError(String(e))).finally(()=>setReady(true));
+    }
+    if(browserMode)setBusy('Загрузка вычислительного модуля…');
+    api<Config>('/config').then(setConfig).catch(e=>setError(e.message)).finally(()=>{if(!lock.current)setBusy('');});
     const sync=()=>{setPage(currentPage());setError('');};
     window.addEventListener('hashchange',sync);
     return ()=>window.removeEventListener('hashchange',sync);
   },[]);
+  useEffect(()=>{
+    if(browserMode&&ready)void saveState(data?{data,comparison,result,audit,settings}:null).catch(e=>setError(String(e)));
+  },[ready,data,comparison,result,audit,settings]);
   const go=(next:Page)=>{
     if(next!==page){location.hash=next;setPage(next);setError('');window.scrollTo(0,0);}
   };
@@ -60,7 +80,7 @@ function App(){
     finally{lock.current=false;setBusy('');}
   };
   const accept=(next:Dataset)=>{
-    setData(next);setComparison(null);setResult(null);setAudit(null);
+    setData(next);setComparison(null);setResult(null);setAudit(null);setApplied(null);
     setSettings({horizon:Math.max(1,Math.floor(next.stats.count/5)),confidence:.95,model:'auto',seed:42});
   };
   const demo=(key:string)=>run('Загрузка демонстрационных данных…',async()=>{
@@ -73,19 +93,20 @@ function App(){
     if(!file)return;
     if(file.size>8*1024*1024){setError('Файл превышает 8 МБ.');return;}
     const body=new FormData();body.append('file',file);
-    void run('Чтение файла…',async()=>{displayPreview(await api<Preview>('/upload',{method:'POST',body}));});
+    void run('Чтение файла…',async()=>{displayPreview(await api<Preview>('/upload',{method:'POST',body}));setHeader(1);setUnits('');});
   };
   const confirm=(event:FormEvent)=>{
     event.preventDefault();
     void run('Проверка календарной сетки…',async()=>{
-      accept(await api<Dataset>('/validate',post({sheet:preview!.sheet,date,value,frequency:frequency||null})));go('analysis');
+      accept(await api<Dataset>('/validate',post({sheet:preview!.sheet,date,value,frequency:frequency||null,header,units})));go('analysis');
     });
   };
   const build=(event:FormEvent)=>{
     event.preventDefault();
     void run('Обучение моделей и моделирование траекторий…',async()=>{
       const next=await api<Result>('/forecast',post(settings));
-      setResult(next);setAudit(next);setComparison(next.comparison);
+      next.choice=settings.model;
+      setResult(next);setAudit(next);setComparison(next.comparison);setApplied(settings);
     });
   };
   const calculateModel=(model:Model)=>{
@@ -133,15 +154,22 @@ function App(){
       {preview&&<Panel title={preview.filename} extra={<span className="muted">{preview.count} строк</span>}>
         <form onSubmit={confirm}>
           <div className="fields">
+            {browserMode&&<label>Строка заголовков<input type="number" min={1} max={10000} defaultValue={header} key={preview.filename}
+              onBlur={e=>{const row=e.target.valueAsNumber;if(Number.isInteger(row)&&row>0&&row<=10000&&row!==header)
+                void run('Чтение заголовков…',async()=>{
+                  const params=new URLSearchParams({header:String(row),sheet:preview.sheet??''});
+                  displayPreview(await api<Preview>('/preview?'+params));setHeader(row);
+                });}}/></label>}
             {!!preview.sheets.length&&<label>Лист Excel<select value={preview.sheet??''} disabled={!!busy}
-              onChange={e=>{const sheet=e.target.value;void run('Чтение листа…',async()=>displayPreview(await api<Preview>('/preview?sheet='+encodeURIComponent(sheet))));}}>
+              onChange={e=>{const sheet=e.target.value;void run('Чтение листа…',async()=>displayPreview(await api<Preview>('/preview?sheet='+encodeURIComponent(sheet)+'&header='+header)));}}>
               {preview.sheets.map(s=><option key={s}>{s}</option>)}</select></label>}
             {!preview.issue&&<><label>Столбец дат<select value={date} onChange={e=>setDate(e.target.value)}>{preview.columns.map(c=><option key={c}>{c}</option>)}</select></label>
             <label>Столбец значений<select value={value} onChange={e=>setValue(e.target.value)}>{preview.columns.map(c=><option key={c}>{c}</option>)}</select></label>
+            {browserMode&&<label>Единицы измерения<input value={units} maxLength={60} onChange={e=>setUnits(e.target.value)}/></label>}
             <label>Частота<select value={frequency} onChange={e=>setFrequency(e.target.value)}><option value="">Автоматически</option>
               {Object.entries(config?.frequencies??{}).map(([id,label])=><option value={id} key={id}>{label}</option>)}</select></label></>}
           </div>
-          {preview.issue?<p role="alert">{preview.issue} Выберите другой лист.</p>:<Table headers={preview.columns} rows={preview.rows}/>}
+          {preview.issue?<p role="alert">{preview.issue} Проверьте лист и строку заголовков.</p>:<Table headers={preview.columns} rows={preview.rows}/>}
           <p className="muted">Наблюдения будут отсортированы по дате. При пропусках, дубликатах или ошибочных значениях потребуется исправить файл.</p>
           <button className="primary" disabled={!!busy||!!preview.issue||date===value}>Подтвердить загрузку</button>
         </form>
@@ -154,23 +182,36 @@ function App(){
     content=<Panel><Empty go={()=>go('upload')}/></Panel>;
   }else if(page==='analysis'){
     const s=data.stats;
-    content=<><SeriesMetrics data={data}/>
+    content=<><SeriesMetrics data={data}/><button className="primary" onClick={()=>go('forecast')}>Перейти к автоматическому прогнозу</button>
       <Panel title="Описательная статистика"><Metrics items={[[ 'Среднее',s.mean],['Медиана',s.median],['Минимум',s.min],
         ['Максимум',s.max],['Стандартное отклонение',s.std],['Выборочная дисперсия',s.variance],
         ['Абсолютное изменение',s.change],['Относительное изменение',s.relative==null?null:fmt(s.relative)+'%'],
         ['Возможный сезонный цикл',s.period],['Календарная сетка',s.freq]]}/>
         <p className="muted">Календарный цикл задаёт возможную длину сезона. Его наличие в данных оценивают по графикам и качеству прогноза.</p>
       </Panel>
-      <Panel title="Исходный ряд и линейный тренд" extra={<span className="muted small">{fmt(data.slope)} за период</span>}><History data={data} trend/></Panel>
+      <Panel title="Исходный ряд и линейный тренд" extra={<span className="muted small">{fmt(data.slope)} за период</span>}><History data={data} trend/>
+        {data.diagnostics&&<>
+          <p>МНК: ŷ(t) = {fmt(data.diagnostics.intercept)} + ({fmt(data.slope)}) × t, где первый период имеет t = 0.</p>
+          <p>R² = {fmt(data.diagnostics.r2)}. Это доля разброса ряда, объяснённая линейным трендом. Для постоянного ряда показатель не определён.</p>
+          <p>Сила сезонности: {fmt(data.diagnostics.seasonal_strength)}. При наличии декомпозиции оценка равна max(0, 1 − Var(остаток) / Var(сезонность + остаток)). Значения ближе к 1 означают более выраженную сезонную составляющую.</p>
+          <p>Потенциальные выбросы по робастному порогу 3,5 MAD после удаления линейного тренда: {data.diagnostics.outliers.length?data.diagnostics.outliers.slice(0,12).join(', ')+' (всего '+data.diagnostics.outliers.length+')':'не отмечены'}. Исходные значения сохранены.</p>
+        </>}
+        {s.count<20&&<p>История короткая. Оценки тренда, качества прогноза и свойств ошибок могут быть нестабильными.</p>}
+      </Panel>
       {data.decomposition?<Panel title="Аддитивная декомпозиция">
         {([['trend','Тренд'],['seasonal','Сезонная составляющая'],['resid','Остатки']] as const).map(([key,title])=>
           <div key={key}><h3>{title}</h3><Chart labels={data.dates} series={[line(title,data.decomposition![key])]} label={title}/></div>)}
       </Panel>:<Panel title="Аддитивная декомпозиция"><p className="muted">Требуются заданный сезонный период и минимум два полных цикла.</p></Panel>}
       <Panel title="Автокорреляционная функция">{data.acf?<Chart label="Автокорреляции по лагам" labels={data.acf.map((_,i)=>i)}
         series={[{name:'ACF',type:'bar',data:data.acf}]} zoom={false}/>:<p>Для постоянного ряда автокорреляция не определена.</p>}</Panel>
+      {result&&<Panel title={'Диагностика остатков · '+config.models[result.model]}>
+        {result.details.diagnostics?<><p>Льюнг — Бокс: Q = {fmt(result.details.diagnostics.q)}, лагов {result.details.diagnostics.lag}, p ≈ {fmt(result.details.diagnostics.p)}. {result.details.diagnostics.p<.05?'Есть признаки зависимости остатков.':'На уровне 5% тест не выявил существенной зависимости.'} p-значение ориентировочное, без поправки на оценивание параметров.</p>
+          <Chart label="ACF остатков" labels={result.details.diagnostics.acf.map((_,i)=>i)} series={[{type:'bar',name:'ACF',data:result.details.diagnostics.acf}]} zoom={false}/></>:
+          <p>Для диагностики нужны минимум 15 непостоянных остатков.</p>}
+      </Panel>}
     </>;
   }else if(page==='forecast'){
-    content=<><Panel title="Параметры прогноза"><form onSubmit={build}>
+    content=<><Panel title="Параметры прогноза"><p>{data.valueName}{data.units?' · '+data.units:''} · {data.stats.start} — {data.stats.end} · {data.stats.frequency}</p><form onSubmit={build}>
       <div className="fields">
         <label>Горизонт, периодов<input type="number" min={1} max={config.maxHorizon} required value={Number.isNaN(settings.horizon)?'':settings.horizon}
           onChange={e=>setSettings({...settings,horizon:e.target.valueAsNumber})}/></label>
@@ -184,22 +225,27 @@ function App(){
       <button className="primary" disabled={!!busy}><TrendingUp size={17}/> Построить прогноз</button>
     </form></Panel>
     {result&&<>
+      {JSON.stringify(settings)!==JSON.stringify(applied)&&<p className="notice">Показан прежний прогноз. Выполните расчёт, чтобы применить новые настройки.</p>}
       <Panel title={'Прогноз · '+config.models[result.model]} extra={<span className="small muted">MAE {fmt(result.mae)} · {result.horizon} периодов</span>}>
-        <p>{result.reason}</p><History data={data} result={result}/>
+        <p>{result.reason}</p><p>Проверка: {data.stats.count-result.comparison.split} периодов. Будущий прогноз: {result.horizon} периодов, {result.forecast[0].date} — {result.forecast.at(-1)!.date}. Интервал {Math.round(result.confidence*100)}%.</p><History data={data} result={result}/>
         <p className="muted">Полоса показывает неопределённость будущего наблюдения на каждом шаге. Фактическое покрытие зависит от свойств остатков модели.</p>
       </Panel><ForecastTable result={result}/>
     </>}</>;
   }else if(page==='compare'){
     content=comparison?<><Panel title="Проверочная выборка" extra={<span className="small muted">Отбор по MAE</span>}>
       <p>Первые {comparison.split} наблюдений использованы для обучения, следующие {data.stats.count-comparison.split} — для проверки. Лучший результат у модели «{config.models[comparison.winner]}».</p>
-      <Table headers={['Модель','MAE','RMSE','MSE','MAPE, %','Результат']}
-        rows={comparison.scores.map(s=>[config.models[s.id],s.mae,s.rmse,s.mse,s.mape,s.excluded??(s.id===comparison.winner?'Минимальная MAE':s.id==='naive'?'Базовая модель':'Рассчитано')])}/>
+      <p>Обучение: {data.stats.start} — {data.dates[comparison.split-1]}. Проверка: {data.dates[comparison.split]} — {data.stats.end}. MAE используется при выборе модели. Итоговое обучение использует все {data.stats.count} наблюдений.</p>
+      <Table headers={['Модель','MAE','RMSE','MSE','MAPE, %','Δ MAE к наивной, %','Результат']}
+        rows={comparison.scores.map(s=>{const base=comparison.scores.find(r=>r.id==='naive')?.mae;
+          return [config.models[s.id],s.mae,s.rmse,s.mse,s.mape,base&&s.mae!=null?100*(s.mae/base-1):null,s.excluded??(s.id===comparison.winner?'Минимальная MAE':s.id==='naive'?'Базовая модель':'Рассчитано')];})}/>
       <p className="muted">MAPE не определяется при нулевых фактических значениях.</p>
     </Panel>
-    <Panel title="Сравнение ошибок"><Chart label="Ошибки прогнозирования по моделям" zoom={false}
+    <Panel title="Сравнение ошибок" extra={<label>Метрика <select value={metric} onChange={e=>setMetric(e.target.value as typeof metric)}>
+      {(['mae','rmse','mse','mape'] as const).map(key=><option key={key} value={key}>{key.toUpperCase()}</option>)}
+    </select></label>}><Chart label="Ошибки прогнозирования по моделям" zoom={false}
       labels={comparison.scores.filter(s=>!s.excluded).map(s=>config.models[s.id])}
-      series={(['mae','rmse','mse','mape'] as const).map(k=>({name:k.toUpperCase(),type:'bar',
-        data:comparison.scores.filter(s=>!s.excluded).map(s=>s[k]??null)}))}/></Panel>
+      series={[{name:metric.toUpperCase(),type:'bar',
+        data:comparison.scores.filter(s=>!s.excluded).map(s=>s[metric]??null)}]}/></Panel>
     <Panel title="Прогнозы на проверочном периоде"><p className="muted">Пунктирная линия отмечает начало проверочного периода.</p>
       <ValidationChart data={data} comparison={comparison} names={config.models}/></Panel></>:
       <Panel title="Сравнение применимых моделей"><p>Модели обучаются на первых 80% ряда и проверяются на оставшихся наблюдениях.</p>
@@ -222,7 +268,11 @@ function App(){
       <header className="top"><span>{descriptor[1]}</span><div className="dataset" title={data?.name}><i className={data?'loaded':''}/>{data?.name??'Данные не загружены'}</div></header>
       <main>
         <div className="page-title"><h1>{page==='overview'?'TimeSeries Analytics':descriptor[1]}</h1><p>{descriptor[3]}</p></div>
-        {busy&&<div role="status" className="notice"><div className="spinner"/>{busy}</div>}
+        {busy&&<div role="status" className="notice"><div className="spinner"/>{busy}
+          {browserMode&&lock.current&&<button onClick={()=>cancelClient()}>Отменить</button>}</div>}
+        {browserMode&&data&&<div><button disabled={!!busy} onClick={()=>{
+          clearClient();cancelClient();setData(null);setComparison(null);setResult(null);setAudit(null);setPreview(null);setApplied(null);go('overview');
+        }}>Очистить данные</button></div>}
         {error&&<div role="alert" className="notice error">{error}</div>}
         {content}
       </main>
@@ -230,16 +280,5 @@ function App(){
   </div>;
 }
 
-function PagesPreview(){
-  return <main>
-    <div className="page-title"><h1>TimeSeries Analytics</h1><p>Анализ и прогнозирование экономических временных рядов</p></div>
-    <Panel title="Запуск приложения">
-      <p>На GitHub Pages доступна методология проекта. Для загрузки данных, анализа и построения прогнозов запустите приложение с FastAPI по инструкции в README.</p>
-      <p><a href="https://github.com/Mally2118/time_series_analytics#readme">Исходный код и инструкция запуска</a></p>
-    </Panel>
-    <Methodology/>
-  </main>;
-}
-
-createRoot(document.getElementById('root')!).render(__GITHUB_PAGES__?<PagesPreview/>:<App/>);
+createRoot(document.getElementById('root')!).render(<App/>);
 

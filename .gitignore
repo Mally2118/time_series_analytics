@@ -6,4 +6,5 @@ frontend/dist/
 frontend/playwright-report/
 frontend/test-results/
 frontend/build.log
+frontend/browser/reference.json
 

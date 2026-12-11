@@ -6,7 +6,7 @@ import { Chart } from './charts';
 import { Metrics, Panel, Table } from './components';
 
 export function Formula({children}:{children:string}) {
-  return <div className="formula" dangerouslySetInnerHTML={{__html:katex.renderToString(children,{displayMode:true,throwOnError:false})}}/>;
+  return <div className="formula" dangerouslySetInnerHTML={{__html:katex.renderToString(children,{displayMode:true,throwOnError:true})}}/>;
 }
 
 const formulas = {
@@ -38,7 +38,7 @@ export function ModelFormula({model}:{model:Model}) {
       'y — наблюдение, ŷ — прогноз, ℓ — сглаженный уровень, b — тренд на шаг, α и β — коэффициенты сглаживания. t — шаг внутри ряда, T — конец истории, h — шаг вперёд.'}
     {model==='winters'&&' s — аддитивное сезонное состояние, γ — коэффициент его обновления, m — длина цикла. Первый прогноз использует первое начальное сезонное состояние.'}</p>
     {model!=='naive'&&<>
-      <Formula>{String.raw` operatorname{SSE}=sum_{t=1}^{N}(y_t-hat y_{t|t-1})^2 `}</Formula>
+      <Formula>{String.raw`\operatorname{SSE}=\sum_{t=1}^{N}(y_t-\hat y_{t\mid t-1})^2`}</Formula>
       <p>Statsmodels совместно оценивает коэффициенты сглаживания и начальные состояния минимизацией SSE одношаговых ошибок. Оптимизатор ограничивает β ≤ α и, для сезонной модели, γ ≤ 1 − α.</p>
       <details><summary>Как задаются стартовые приближения</summary>
         <p>При длине ряда меньше 10 + 2⌊m/2⌋ библиотека использует простой старт. Для Холта m = 0, начальный уровень равен первому наблюдению, тренд — разности первых двух наблюдений. Для Хольта–Уинтерса уровень равен среднему первого цикла, тренд — среднему межцикловому приращению на шаг, сезонные состояния — отклонения первого цикла от его среднего.</p>
@@ -69,6 +69,7 @@ export function Methodology() {
 
 export function Mathematics({result,config,busy,onModel}:{result:Result;config:Config;busy:boolean;onModel:(m:Model)=>void}) {
   const [step,setStep]=useState(1);
+  const [history,setHistory]=useState(0);
   const [bins,setBins]=useState<Bin[]>([]);
   const [issue,setIssue]=useState('');
   const d=result.details;
@@ -86,6 +87,13 @@ export function Mathematics({result,config,busy,onModel}:{result:Result;config:C
   const smooth=result.model!=='naive';
   const subs = smooth ? fmt(component.base)+' + '+step+' × ('+fmt(d.final.trend)+')'+(seasonal?' + ('+fmt(component.seasonal)+')':'') : fmt(component.base);
   const stateFields = ['date','actual',...(smooth?['level','trend']:[]),...(seasonal?['seasonal']:[]),'point','error'];
+  const t=d.states[history];
+  const prior=d.states[history-1];
+  const l=fmt(prior?.level??d.initial.level), b=fmt(prior?.trend??d.initial.trend);
+  const m=d.period??0;
+  const s=fmt(m?(d.states[history-m]?.seasonal??d.initial.seasonal?.[history]):0);
+  const a=fmt(d.params.alpha), beta=fmt(d.params.beta), gamma=fmt(d.params.gamma);
+  const y=fmt(t.actual), fitted=fmt(t.point), nextLevel=fmt(t.level);
   return <>
     <Panel title="Модель и прогнозный период"><div className="fields">
     <label>Модель<select value={result.model} disabled={busy} onChange={e=>onModel(e.target.value as Model)}>
@@ -94,7 +102,7 @@ export function Mathematics({result,config,busy,onModel}:{result:Result;config:C
     <label>Прогнозный период<select value={step} onChange={e=>setStep(Number(e.target.value))}>
       {result.forecast.map((r,i)=><option key={r.date} value={i+1}>{i+1} · {r.date}</option>)}
     </select></label></div></Panel>
-    <Panel title="Формулы и оценённые состояния">
+    <Panel title="Оценивание параметров модели">
       <ModelFormula model={result.model}/>
       <Metrics items={[[ 'SSE по истории',d.sse],...(smooth?[
         ['α',d.params.alpha],['β',d.params.beta],['Начальный уровень',d.initial.level],
@@ -103,17 +111,37 @@ export function Mathematics({result,config,busy,onModel}:{result:Result;config:C
       ...(seasonal?[['γ',d.params.gamma],['Сезонный период',d.period]] as [string,number|null][]:[])]}/>
       {seasonal&&<Table headers={['Позиция в цикле','Начальное состояние','Конечное состояние']}
         rows={d.initial.seasonal!.map((n,i)=>[i+1,n,d.final.seasonal![i]])}/>}
+      {d.optimization&&<p>{d.optimization.method} · Сходимость подтверждена · Итераций: {d.optimization.iterations}. Стартовые приближения состояний: уровень {fmt(d.optimization.level)}, тренд {fmt(d.optimization.trend)}{seasonal?', сезонные состояния '+d.optimization.seasonal.map(fmt).join('; '):''}.</p>}
+    </Panel>
+    <Panel title="Итоговый точечный прогноз">
       <h3>Подстановка для {row.date}</h3><div className="substitution">{subs} = <strong>{fmt(row.point)}</strong></div>
+      <p>Шаг {step}. Вклад тренда {fmt(component.trend)}.{seasonal&&' Позиция сезонного состояния в конечном массиве: '+((step-1)%m+1)+'.'}</p>
       <p className="muted">Уровень, тренд и сезонное состояние берутся из последних состояний модели, обученной на всей истории. В таблице показаны состояния после обработки соответствующего наблюдения. В подстановке значения округлены для отображения.</p>
     </Panel>
-    <Panel title="Одношаговые расчёты по истории"><Table
+    <Panel title="Одношаговые расчёты по истории">
+      <div className="fields"><label>Историческая дата<select value={history} onChange={e=>setHistory(Number(e.target.value))}>
+        {d.states.map((r,i)=><option key={i} value={i}>{r.date}</option>)}
+      </select></label></div>
+      <div className="substitution">
+        <p>Факт: {y}. Прогноз: {smooth?l+' + ('+b+')'+(seasonal?' + ('+s+')':'')+' = ':prior?fmt(prior.actual)+' = ':''}{fitted}.</p>
+        {t.error!=null&&<p>Ошибка: {y} − ({fitted}) = {fmt(t.error)}.</p>}
+        {smooth&&<>
+          <p>Уровень: {a} × ({y}{seasonal?' − ('+s+')':''}) + (1 − {a}) × ({l} + ({b})) = {nextLevel}.</p>
+          <p>Тренд: {beta} × ({nextLevel} − ({l})) + (1 − {beta}) × ({b}) = {fmt(t.trend)}.</p>
+          {seasonal&&<p>Сезонность: {gamma} × ({y} − ({l}) − ({b})) + (1 − {gamma}) × ({s}) = {fmt(t.seasonal)}.</p>}
+        </>}
+      </div>
+      <Table
       headers={['Дата','Факт',...(smooth?['Уровень','Тренд']:[]),...(seasonal?['Сезонность']:[]),'Одношаговый прогноз','Ошибка']}
       rows={d.states.map(r=>stateFields.map(key=>r[key]))}/></Panel>
     <Panel title="Бутстрэп остатков"><Formula>{residualFormula}</Formula><Formula>{quantileFormula}</Formula>
       <Metrics items={[[ 'Средний остаток',d.residual_mean],['Симуляции',d.paths],['Начальное число',result.seed],
         ['Уровень',Math.round(result.confidence*100)+'%'],['Нижний квантиль',d.quantiles[0]],['Верхний квантиль',d.quantiles[1]],
         ['Нижняя граница',row.lower],['Верхняя граница',row.upper]]}/>
-      <p>Прогнозный интервал характеризует разброс будущих наблюдений. Покрытие зависит от устойчивости распределения остатков и их зависимости во времени.</p>
+      <p>Границы получены как эмпирические квантили отсортированных симуляций на выбранном шаге. Интервалы поточечные и условные на оценённых параметрах. Покрытие зависит от устойчивости распределения остатков и их зависимости во времени.</p>
+      {result.trajectory&&<details><summary>Первая смоделированная траектория</summary>
+        <Table headers={['Дата','Смоделированное значение']} rows={result.trajectory.map((x,i)=>[result.forecast[i].date,x])}/>
+      </details>}
       {issue?<p role="alert">{issue}</p>:bins.length?<Chart labels={bins.map(b=>fmt(b.lower)+' – '+fmt(b.upper))}
         series={[{type:'bar',name:'Траектории',data:bins.map(b=>b.count)}]} zoom={false} label="Гистограмма смоделированных прогнозных значений"/>:<p>Загрузка гистограммы…</p>}
       <details><summary>Центрированные остатки</summary><Table headers={['Дата','Исходный остаток','Центрированный остаток']}
@@ -122,7 +150,8 @@ export function Mathematics({result,config,busy,onModel}:{result:Result;config:C
     <Panel title="Ошибки на проверочной выборке"><Formula>{scale}</Formula>
       <p className="substitution">MAE = {fmt(score.absolute_sum)} / {score.validation!.length} = {fmt(score.mae)}<br/>
         MSE = {fmt(score.square_sum)} / {score.validation!.length} = {fmt(score.mse)}<br/>
-        RMSE = √({fmt(score.mse)}) = {fmt(score.rmse)}</p>
+        RMSE = √({fmt(score.mse)}) = {fmt(score.rmse)}<br/>
+        {score.mape!=null&&<>MAPE = 100 × {fmt(score.validation!.reduce((sum,r)=>sum+Math.abs(r.error/r.actual),0))} / {score.validation!.length} = {fmt(score.mape)}%</>}</p>
       <Table headers={['Дата','Факт','Прогноз','Ошибка','Абсолютная ошибка','Квадрат ошибки']}
         rows={score.validation!.map(r=>[r.date,r.actual,r.point,r.error,r.absolute,r.square])}/>
     </Panel>

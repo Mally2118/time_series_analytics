@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from statsmodels.tsa.holtwinters import Holt, ExponentialSmoothing
+from statsmodels.tsa.stattools import acf
+from statsmodels.stats.diagnostic import acorr_ljungbox
 
 from .data import dates_json
 
@@ -16,6 +18,7 @@ MAX_HORIZON = 2000
 class Fit:
     values: np.ndarray
     model: object = None
+    optimization: dict | None = None
 
     def point(self, horizon):
         return (np.repeat(self.values[-1], horizon) if self.model is None
@@ -44,10 +47,13 @@ def fit(name, y, period):
                                     initialization_method="estimated")
     else:
         raise ValueError("Для сезонной модели нужны два полных цикла.")
-    model = spec.fit(optimized=True)
+    level, trend, seasonal = spec.initial_values()
+    model = spec.fit(optimized=True, method="L-BFGS-B")
     if not model.mle_retvals.success or not np.isfinite(model.sse):
         raise ValueError("Численная оптимизация не сошлась.")
-    return Fit(y, model)
+    return Fit(y, model, {"method": "L-BFGS-B", "converged": bool(model.mle_retvals.success),
+                          "iterations": int(getattr(model.mle_retvals, "nit", 0)),
+                          "level": float(level), "trend": float(trend), "seasonal": np.asarray(seasonal).tolist()})
 
 
 def evaluate(series, period):
@@ -110,7 +116,7 @@ def audit(fitted, dates, period):
             for i, row in enumerate(rows):
                 row["seasonal"] = float(model.season[i])
     return {"params": params, "initial": initial, "final": final, "states": rows,
-            "sse": float(np.nansum(errors ** 2)), "period": period}
+            "sse": float(np.nansum(errors ** 2)), "period": period, "optimization": fitted.optimization}
 
 
 def forecast(series, offset, period, comparison, horizon, confidence, choice="auto", seed=42):
@@ -124,6 +130,12 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
     errors = np.array([item["error"] for item in details["states"] if item["error"] is not None])
     mean = float(errors.mean())
     residuals = errors - mean
+    diagnostics = None
+    if len(errors) >= 15 and np.ptp(errors) > 0:
+        lag = min(10, len(errors)//5)
+        lb = acorr_ljungbox(errors, lags=[lag]).iloc[0]
+        diagnostics = {"acf": acf(errors, nlags=min(40, len(errors)-1)).tolist(), "lag": lag,
+                       "q": float(lb.lb_stat), "p": float(lb.lb_pvalue)}
     rng = np.random.default_rng(seed)
     innovations = rng.choice(residuals, size=(horizon, PATHS), replace=True)
     simulations = fitted.simulations(innovations)
@@ -144,13 +156,21 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
         "forecast": [{"date": date, "point": p, "lower": lo, "upper": hi}
                      for date, p, lo, hi in zip(dates, points.tolist(), low.tolist(), high.tolist())],
         "details": {**details, "components": components, "residual_mean": mean,
-                    "centered": residuals.tolist(), "quantiles": quantiles, "paths": PATHS},
+                    "centered": residuals.tolist(), "quantiles": quantiles, "paths": PATHS,
+                    "diagnostics": diagnostics},
     }
     return result, simulations
 
 
 def histogram(simulations, step):
-    return histogram_rows(*np.histogram(simulations[step - 1], bins=25))
+    return histogram_rows(*histogram_counts(simulations[step - 1]))
+
+
+def histogram_counts(path):
+    lo, hi = float(np.min(path)), float(np.max(path))
+    resolution = float(np.spacing(max(abs(lo), abs(hi)))) * 32
+    bounds = (lo - resolution, hi + resolution) if hi - lo < resolution and resolution else None
+    return np.histogram(path, bins=25, range=bounds)
 
 
 def histogram_rows(counts, edges):

@@ -26,10 +26,9 @@ DEMOS = {
     "stable": ("Стабильный ряд со случайными колебаниями", "stable.tsv"),
 }
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
-pd.set_option("future.infer_freq_returns_offset", True)
 
 
-def workbook(data, filename):
+def workbook(data, filename, header=1, excel_engine=None):
     suffix = Path(filename).suffix.lower()
     if suffix in (".xlsx", ".xls"):
         if suffix == ".xlsx":
@@ -37,7 +36,7 @@ def workbook(data, filename):
                 entries = archive.infolist()
                 if len(entries) > 2000 or sum(item.file_size for item in entries) > 64 * 1024 * 1024:
                     raise ValueError("Содержимое книги Excel превышает допустимый объём.")
-        return pd.ExcelFile(BytesIO(data), engine="openpyxl" if suffix == ".xlsx" else "xlrd")
+        return pd.ExcelFile(BytesIO(data), engine=excel_engine or ("openpyxl" if suffix == ".xlsx" else "xlrd"))
     if suffix not in (".csv", ".tsv"):
         raise ValueError("Поддерживаются файлы XLSX, XLS, TSV и CSV.")
     for encoding in ("utf-8-sig", "cp1251"):
@@ -49,16 +48,17 @@ def workbook(data, filename):
     else:
         raise ValueError("Сохраните текстовый файл в UTF-8.")
     return pd.read_csv(StringIO(content), sep="\t" if suffix == ".tsv" else None,
-                       engine="python", skip_blank_lines=False, nrows=MAX_ROWS + 1)
+                       engine="python", skip_blank_lines=False, keep_default_na=False, skiprows=header-1, nrows=MAX_ROWS + 1)
 
 
-def sheet_frame(book, sheet=None):
+def sheet_frame(book, sheet=None, header=1):
     if isinstance(book, pd.DataFrame):
         frame = book
     else:
         if sheet is not None and sheet not in book.sheet_names:
             raise ValueError("Лист не найден.")
-        frame = pd.read_excel(book, sheet_name=sheet or book.sheet_names[0], nrows=MAX_ROWS + 1)
+        frame = pd.read_excel(book, sheet_name=sheet or book.sheet_names[0], header=header-1,
+                              keep_default_na=False, nrows=MAX_ROWS + 1)
     if len(frame) > MAX_ROWS:
         raise ValueError(f"Допустимо не более {MAX_ROWS} наблюдений.")
     if not 2 <= len(frame.columns) <= 200:
@@ -89,6 +89,9 @@ def parse_date(value):
     if re.fullmatch(r"\d{4}[./]\d{1,2}", raw):
         raw = re.sub(r"[./]", "-", raw) + "-01"
     if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", raw):
+        return pd.NaT
+    ambiguous = re.fullmatch(r"(\d{1,2})/(\d{1,2})/\d{4}(?:\s.*)?", raw)
+    if ambiguous and all(1 <= int(part) <= 12 for part in ambiguous.groups()):
         return pd.NaT
     stamp = pd.to_datetime(raw, errors="coerce", dayfirst=not bool(re.match(r"^\d{4}[-/.]", raw)))
     if pd.isna(stamp) or stamp.tz is not None or not 1700 <= stamp.year <= 2200:
@@ -129,23 +132,27 @@ def frequency(index, requested):
     return offset
 
 
-def prepare(frame, date_col, value_col, requested=None):
+def prepare(frame, date_col, value_col, requested=None, header=1):
     if date_col == value_col or date_col not in frame or value_col not in frame:
         raise ValueError("Выберите два разных столбца с датами и значениями.")
     if len(frame) < 8:
         raise ValueError("Нужно не менее 8 наблюдений.")
     dates = frame[date_col].map(parse_date)
-    values = pd.to_numeric(frame[value_col].astype(str).str.strip().str.replace(",", ".", regex=False),
+    numeric = frame[value_col].astype(str).str.strip()
+    grouped = numeric.str.fullmatch(r"[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?")
+    numeric.loc[grouped] = numeric.loc[grouped].str.replace(r"[ \u00a0\u202f]", "", regex=True)
+    values = pd.to_numeric(numeric.str.replace(",", ".", regex=False),
                            errors="coerce")
     issues = []
-    for label, bad in [
-        ("некорректные или пустые даты", dates.isna()),
-        ("некорректные или пустые значения", ~np.isfinite(values) | (values.abs() > 1e100)),
-        ("повторяющиеся даты", dates.notna() & dates.duplicated(keep=False)),
+    for label, raw, bad in [
+        ("некорректные или пустые даты (для неоднозначных дат используйте ГГГГ-ММ-ДД)", frame[date_col], dates.isna()),
+        ("некорректные или пустые значения", frame[value_col], ~np.isfinite(values) | (values.abs() > 1e100)),
+        ("повторяющиеся даты", frame[date_col], dates.notna() & dates.duplicated(keep=False)),
     ]:
-        rows = np.flatnonzero(bad) + 2
+        rows = np.flatnonzero(bad)
         if rows.size:
-            issues.append(f"{label} — {len(rows)}, строки {', '.join(map(str, rows[:8]))}")
+            examples = ", ".join(f"{i+header+1} ({str(raw.iloc[i])[:80]!r})" for i in rows[:8])
+            issues.append(f"{label} — {len(rows)}, строки {examples}")
     if issues:
         raise ValueError("Исправьте таблицу: " + "; ".join(issues) + ".")
     series = pd.Series(values.to_numpy(dtype=float), index=pd.DatetimeIndex(dates)).sort_index()
@@ -162,11 +169,22 @@ def describe(series, offset, period):
     dates = dates_json(series.index)
     variation = y[-1] - y[0]
     decomposition = None
+    seasonal_strength = None
     if period and n >= 2 * period:
         parts = seasonal_decompose(y, model="additive", period=period)
+        mask = np.isfinite(parts.resid)
+        noise = parts.resid[mask]
+        denominator = np.var(noise + parts.seasonal[mask])
+        if denominator > 0 and np.ptp(y):
+            seasonal_strength = float(max(0, 1 - np.var(noise) / denominator))
         decomposition = {key: [float(v) if np.isfinite(v) else None for v in getattr(parts, key)]
                          for key in ("trend", "seasonal", "resid")}
     name = offset.rule_code.split("-")[0]
+    fitted = intercept + slope * x
+    total = np.sum((y - y.mean()) ** 2)
+    median = np.median(y - fitted)
+    mad = np.median(np.abs(y - fitted - median))
+    outliers = np.flatnonzero(np.abs(y - fitted - median) > 3.5 * mad / .67448975) if mad > 0 else []
     with np.errstate(over="ignore"):
         relative = float((variation / y[0]) * 100) if y[0] else None
     return {
@@ -177,7 +195,9 @@ def describe(series, offset, period):
                   "min": float(y.min()), "max": float(y.max()),
                   "std": float(y.std(ddof=1)), "variance": float(y.var(ddof=1)),
                   "change": float(variation), "relative": relative if relative is None or np.isfinite(relative) else None},
-        "trend": (intercept + slope * x).tolist(), "slope": float(slope), "decomposition": decomposition,
+        "trend": fitted.tolist(), "slope": float(slope), "decomposition": decomposition,
+        "diagnostics": {"intercept": float(intercept), "r2": float(1 - np.sum((y-fitted)**2)/total) if total else None,
+                        "seasonal_strength": seasonal_strength, "outliers": [dates[i] for i in outliers]},
         "acf": acf(y, nlags=min(40, n - 1), fft=True).tolist() if np.ptp(y) else None,
     }
 

@@ -4,10 +4,11 @@ export type Row = Record<string, Cell>;
 export type Config = { frequencies: Record<string,string>; models: Record<Model,string>; maxHorizon:number; demos:{id:string;name:string}[] };
 export type Preview = { filename:string; sheets:string[]; sheet:string|null; columns:string[]; rows:Cell[][]; count:number; issue?:string };
 export type Dataset = {
-  name:string; valueName:string; dates:string[]; values:number[]; trend:number[]; slope:number;
+  name:string; valueName:string; units?:string; dates:string[]; values:number[]; trend:number[]; slope:number;
   stats:{count:number; start:string; end:string; freq:string; frequency:string; period:number|null;
     mean:number; median:number; min:number; max:number; std:number; variance:number; change:number; relative:number|null};
   acf:number[]|null; decomposition:Record<'trend'|'seasonal'|'resid',(number|null)[]>|null;
+  diagnostics?:{intercept:number;r2:number|null;seasonal_strength:number|null;outliers:string[]};
 };
 export type ForecastRow = {date:string;point:number;lower:number;upper:number};
 export type ValidationRow = {date:string;actual:number;point:number;error:number;absolute:number;square:number};
@@ -20,12 +21,15 @@ export type Details = {
   final:{last:number;level?:number;trend?:number;seasonal?:number[]};
   states:Row[]; sse:number; period:number|null; components:{step:number;base:number;trend:number;seasonal:number}[];
   residual_mean:number; centered:number[]; quantiles:number[]; paths:number;
+  optimization?:{method:string;converged:boolean;iterations:number;level:number;trend:number;seasonal:number[]}|null;
+  diagnostics?:{acf:number[];lag:number;q:number;p:number}|null;
 };
-export type Result = {id:string;model:Model;reason:string;mae:number;confidence:number;horizon:number;seed:number;
+export type Result = {id:string;model:Model;choice?:Settings['model'];trajectory?:number[];reason:string;mae:number;confidence:number;horizon:number;seed:number;
   forecast:ForecastRow[];details:Details;comparison:Comparison};
 export type Bin = {lower:number;upper:number;count:number};
 
 export async function api<T>(url:string, init?:RequestInit):Promise<T> {
+  if(browserMode)return browserApi(url,init) as Promise<T>;
   const response = await fetch('/api' + url, init);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
@@ -42,3 +46,4 @@ export const fmt = (n:Cell|undefined) => {
   return new Intl.NumberFormat('ru-RU',{maximumFractionDigits:6}).format(n);
 };
 
+import { browserApi, browserMode } from './client';
