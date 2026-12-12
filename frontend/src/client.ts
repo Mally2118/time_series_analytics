@@ -1,4 +1,5 @@
 import type { Comparison, Dataset, Result } from './types';
+export const progressEvent = 'forecast-progress';
 
 declare const __GITHUB_PAGES__: boolean;
 export const browserMode=__GITHUB_PAGES__;
@@ -30,6 +31,10 @@ function request(path:string,payload:object={},file?:ArrayBuffer){
     worker=new Worker(new URL('./browser.worker.ts',import.meta.url),{type:'module'});
     worker.onmessage=({data})=>{
       const item=pending.get(data.id);
+      if(data.progress){
+        if(item)window.dispatchEvent(new CustomEvent(progressEvent,{detail:data.progress}));
+        return;
+      }
       pending.delete(data.id);
       if(data.error)item?.reject(new Error(data.error));
       else item?.resolve(data.value);
@@ -63,7 +68,7 @@ export async function browserApi(url:string,init?:RequestInit){
     restoreClient(value as Dataset,null);return value;
   }
   if(path==='/compare'){
-    comparison=await request(path,{comparison}) as Comparison;return comparison;
+    comparison=await request(path,{...body,comparison}) as Comparison;return comparison;
   }
   if(path==='/forecast'){
     const result=await request(path,{...body,comparison}) as BrowserResult;

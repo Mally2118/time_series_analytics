@@ -1,11 +1,13 @@
 import { acfHelp, definition as make, n, text } from './metricDefinitions';
 import type { Help } from './metricDefinitions';
 import { fmt } from './types';
-import type { Cell, Dataset, Result, Score } from './types';
+import type { Cell, Comparison, Dataset, Result, Score } from './types';
 
 const f=String.raw;
-const names={naive:'Наивная модель',holt:'Метод Холта',winters:'Метод Хольта–Уинтерса'};
-const testSource='Проверочные прогнозы выбранной строки таблицы. Модель при этом обучена только на первых ⌊0,8N⌋ наблюдениях.';
+const names={naive:'Наивная модель',holt:'Метод Холта',winters:'Метод Хольта–Уинтерса',
+  ses:'Простое экспоненциальное сглаживание',damped_holt:'Метод Холта с затуханием',
+  damped_winters:'Метод Хольта–Уинтерса с затуханием'};
+const testSource='Модель обучается на наблюдениях до соответствующей точки отсечения включительно.';
 const fittedSource='Результат обучения указанной модели на всём подтверждённом ряде.';
 const bootstrap='Одношаговый остаток — наблюдение минус прогноз модели. Из остатков вычитается среднее, затем ошибки выбираются с возвращением. Каждая траектория добавляет ошибку к прогнозу и обновляет состояния (у наивной модели ошибки накапливаются). Границы — квантили значений траекторий на выбранном шаге.';
 const intervalLimit='Интервал поточечный и условный на оценённых параметрах. Зависимость, неоднородность и сдвиги в ошибках могут нарушить фактическое покрытие.';
@@ -25,7 +27,7 @@ export function scoreHelp(key:'mae'|'mse'|'rmse'|'mape'|'delta',s?:Score,base?:S
   const unavailable=s?.excluded??(key==='mape'&&s?.validation?.some(row=>row.actual===0)?'MAPE не определена: в проверочной выборке есть нулевые значения.':key==='delta'&&base?.mae===0?'MAE наивной модели равна нулю; деление невозможно.':'Выберите ячейку модели с доступным расчётом.');
   const valid=s?.validation;
   const vars:Help['vars']=[['yᵢ','Фактическое значение',valid?.[0]?.actual],['ŷᵢ','Проверочный прогноз',valid?.[0]?.point],['k','Размер проверки',k],['eᵢ','Первая ошибка факт минус прогноз',valid?.[0]?.error]];
-  const table=valid?()=>({headers:['Дата','Факт','Прогноз','Ошибка','Абсолютная ошибка','Квадрат ошибки','|eᵢ/yᵢ|'],rows:valid.map(r=>[r.date,r.actual,r.point,r.error,r.absolute,r.square,r.actual===0?null:r.absolute/Math.abs(r.actual)])}):undefined;
+  const table=valid?()=>({headers:['Дата','Отсечение','Шаг','Факт','Прогноз','Ошибка','Абсолютная ошибка','Квадрат ошибки','|eᵢ/yᵢ|'],rows:valid.map(r=>[r.date,r.origin,r.step,r.actual,r.point,r.error,r.absolute,r.square,r.actual===0?null:r.absolute/Math.abs(r.actual)])}):undefined;
   const common={source:testSource+(s?' '+names[s.id]+'.':''),table,unavailable};
   if(key==='mae')return make('Средняя абсолютная ошибка (MAE)','Средний модуль ошибки в исходных единицах.',f`\mathrm{MAE}=\frac1k\sum_i |y_i-\hat y_i|`,s?.mae,[...vars,['Σ|e|','Сумма абсолютных ошибок',s?.absolute_sum]],{...common,substitution:k?f`\frac{${n(s?.absolute_sum)}}{${k}}=${n(s?.mae)}`:undefined,interpretation:s?.mae!=null?'Среднее отклонение на проверочном отрезке составило '+fmt(s.mae)+' единиц показателя.':undefined,limit:'Эта MAE используется при выборе модели и не служит независимой оценкой после выбора.'});
   if(key==='mse')return make('Средняя квадратичная ошибка (MSE)','Средний квадрат ошибки; сильнее реагирует на крупные ошибки.',f`\mathrm{MSE}=\frac1k\sum_i e_i^2`,s?.mse,[...vars,['Σe²','Сумма квадратов ошибок',s?.square_sum]],{...common,substitution:k?f`\frac{${n(s?.square_sum)}}{${k}}=${n(s?.mse)}`:undefined,limit:'Измеряется в квадратах исходных единиц.'});
@@ -35,13 +37,29 @@ export function scoreHelp(key:'mae'|'mse'|'rmse'|'mape'|'delta',s?:Score,base?:S
   return make('Изменение MAE относительно наивной модели','Отрицательное значение означает уменьшение ошибки относительно базового прогноза.',f`\Delta_{\mathrm{MAE}}=100\left(\frac{\mathrm{MAE}_{\mathrm{model}}}{\mathrm{MAE}_{\mathrm{naive}}}-1\right)`,delta==null?null:fmt(delta)+'%',[['MAE модели','Текущая модель',s?.mae],['MAE наивной','Базовая модель',base?.mae]],{...common,substitution:delta==null?undefined:f`100\left(\frac{${n(s?.mae)}}{${n(base?.mae)}}-1\right)=${n(delta)}\%`});
 }
 
+export function validationHelp(comp:Comparison|null):Help{
+  const k=comp?.origins?.length, h=comp?.horizon;
+  const best=comp?.scores.find(s=>s.id===comp.winner);
+  return make('Хронологическая проверка',
+    'В режиме 80/20 используется одна точка после первых ⌊0,8N⌋ наблюдений. В скользящей проверке обучение расширяется до каждой из общих точек отсечения, начиная с max(6, ⌊N/2⌋) или с достаточной длины для сезонных моделей. При необходимости берутся до восьми равномерно распределённых точек. В сравнение входят модели с успешным расчётом на всех точках.',
+    f`e_{j,h}=y_{T_j+h}-\hat y_{T_j+h|T_j},\qquad \mathrm{MAE}=\frac{\sum_{j=1}^K\sum_{h=1}^H |e_{j,h}|}{KH}`,
+    best?.mae,[['K','Точек отсечения',k],['H','Горизонт проверки',h],['Σ|e|','Сумма по лучшей модели',best?.absolute_sum]],
+    {substitution:k&&h&&best?f`\frac{${n(best.absolute_sum)}}{${k}\cdot${h}}=${n(best.mae)}`:undefined,
+      source:comp?'Точки отсечения '+comp.origins?.join(', '):undefined,
+      limit:'При перекрытии прогнозных окон даты могут повторяться. Каждая пара отсечение–шаг имеет одинаковый вес. MAE по горизонту усредняет ошибки одного шага по K отсечениям.'});
+}
+
 export function forecastHelp(r:Result,i=0):Record<string,Help>{
   const row=r.forecast[i],d=r.details,c=d.components[i],h=i+1,m=d.period??0;
-  const smooth=r.model!=='naive',winter=r.model==='winters';
+  const smooth=r.model!=='naive',winter=m>0,trend=d.params.beta!=null,phi=d.params.phi;
   const position=m?(i%m)+1:null;
-  const forecastFormula=!smooth?f`\hat y_{T+h|T}=y_T`:winter?f`\hat y_{T+h|T}=\ell_T+hb_T+s_{T-m+1+((h-1)\bmod m)}`:f`\hat y_{T+h|T}=\ell_T+hb_T`;
+  const factor=phi!=null?f`\sum_{j=1}^h\phi^j`:'h';
+  const factorSub=phi!=null?f`\sum_{j=1}^{${h}}(${n(phi)})^j`:String(h);
+  const seasonalTerm=winter?f`+s_{T-m+1+((h-1)\bmod m)}`:'';
+  const forecastFormula=f`\hat y_{T+h|T}=${smooth?f`\ell_T`:'y_T'}${trend?f`+b_T(${factor})`:''}${seasonalTerm}`;
   const forecastVars=[['h','Шаг для даты '+row.date,h],['T','Последняя дата истории',d.states.at(-1)?.date],['ℓ_T / y_T','Базовый уровень',c.base],['b_T','Последний тренд',d.final.trend],['hb_T','Вклад тренда',c.trend],['s','Сезонный вклад',winter?c.seasonal:null],['j','Позиция в конечном сезонном массиве',position]];
-  const forecastSub=!smooth?f`\hat y=${n(row.point)}`:f`\hat y=${n(c.base)}+${h}\cdot(${n(d.final.trend)})${winter?'+('+n(c.seasonal)+')':''}=${n(row.point)}`;
+  forecastVars.push(['φ','Затухание тренда',phi]);
+  const forecastSub=f`\hat y=${n(c.base)}${trend?f`+(${n(d.final.trend)})(${factorSub})`:''}${winter?'+('+n(c.seasonal)+')':''}=${n(row.point)}`;
   const interval=(side:'lower'|'upper')=>{
     const j=side==='lower'?0:1, q=d.quantiles[j], sign=j===0?'-':'+';
     const neighbor=d.quantileNeighbors?.[i]?.[j];
@@ -52,13 +70,17 @@ export function forecastHelp(r:Result,i=0):Record<string,Help>{
     const interpolation=neighbor?'(1-'+n(neighbor.weight)+')('+n(neighbor.left)+')+'+n(neighbor.weight)+'('+n(neighbor.right)+')='+n(row[side]):undefined;
     return make(j===0?'Нижняя граница прогнозного интервала':'Верхняя граница прогнозного интервала','Квантиль распределения смоделированных будущих значений на указанную дату.',f`q=\frac{1${sign}c}{2},\qquad B_h=Q_q(Y_h^*)`,row[side],
       [['h','Шаг для даты '+row.date,h],['c','Уровень',Math.round(r.confidence*100)+'%'],['M','Траекторий',d.paths],['q','Уровень квантиля',q],...order],
-      {source:bootstrap,substitution:interpolation??f`q=\frac{1${sign}${n(r.confidence)}}{2}=${n(q)},\quad Q_{${n(q)}}(Y^*_{${h}})=${n(row[side])}`,limit:intervalLimit});
+      {source:bootstrap+(phi!=null?' При каждом обновлении предыдущий тренд умножается на φ = '+fmt(phi)+'.':'')
+        +(r.model==='ses'?' В SES обновляется уровень с α = '+fmt(d.params.alpha)+'.':''),
+        substitution:interpolation??f`q=\frac{1${sign}${n(r.confidence)}}{2}=${n(q)},\quad Q_{${n(q)}}(Y^*_{${h}})=${n(row[side])}`,limit:intervalLimit});
   };
   return {
     'Модель':make('Выбранная модель','В автоматическом режиме выигрывает применимая модель с наименьшей MAE. При равенстве сохраняется порядковый приоритет списка.',f`j^*=\arg\min_j\operatorname{MAE}_j`,names[r.model],r.comparison.scores.map(s=>[s.id,names[s.id],s.mae??s.excluded]),
       {source:testSource,substitution:r.choice==='auto'||r.reason.startsWith('Минимальная')?f`\operatorname{MAE}_{\mathrm{chosen}}=${n(r.mae)}`:f`j=\mathrm{${r.model}}`,interpretation:r.reason}),
     'Точечный прогноз':make('Точечный прогноз · '+row.date,'Прогноз модели без добавления случайной инновации.',forecastFormula,row.point,forecastVars,{source:fittedSource,substitution:forecastSub}),
-    'Вклад тренда':make('Вклад тренда','Накопленное изменение вследствие линейного тренда модели.',f`B_h=hb_T`,c.trend,forecastVars,{source:fittedSource,substitution:smooth?f`${h}\cdot(${n(d.final.trend)})=${n(c.trend)}`:f`B_h=0`,limit:'Наивная модель не имеет отдельного состояния тренда.'}),
+    'Вклад тренда':make('Вклад тренда',phi!=null?'Вес тренда уменьшается с каждым шагом. Сумма весов стремится к φ/(1−φ).':
+      'При линейном тренде каждый шаг добавляет одно и то же приращение.',trend?f`B_h=b_T(${factor})`:f`B_h=0`,
+      c.trend,forecastVars,{source:fittedSource,substitution:trend?f`(${n(d.final.trend)})(${factorSub})=${n(c.trend)}`:f`B_h=0`}),
     'Вклад сезонности':make('Сезонный вклад и используемый коэффициент','Аддитивная поправка для соответствующей позиции последнего цикла.',f`j=1+((h-1)\bmod m),\quad S_h=s_{T-m+j}`,winter?c.seasonal:null,forecastVars,{source:fittedSource,substitution:winter?f`1+((${h}-1)\bmod${m})=${position},\quad S_h=${n(c.seasonal)}`:undefined,unavailable:'Выбранная модель не содержит сезонной составляющей.'}),
     'Прогнозный шаг':make('Номер прогнозного шага','Позиция даты в календарной сетке после конца истории.',f`d_{T+h}=d_T\oplus h\Delta`,h,forecastVars,{source:fittedSource,substitution:f`h=${h},\quad d_{T+h}=${text(row.date)}`}),
     'Нижняя граница':interval('lower'),'Верхняя граница':interval('upper'),
@@ -80,20 +102,27 @@ export function modelHelp(r:Result,history:number):Record<string,Help>{
   const d=r.details, current=d.states[history], previous=d.states[history-1],m=d.period??0;
   const level=previous?.level??d.initial.level,trend=previous?.trend??d.initial.trend;
   const season=m?d.states[history-m]?.seasonal??d.initial.seasonal?.[history]:0;
+  const phi=d.params.phi, hasTrend=trend!=null;
+  const previousTrend=hasTrend?(phi==null?f`b_{t-1}`:f`\phi b_{t-1}`):'';
+  const trendSub=hasTrend?(phi==null?n(trend):f`${n(phi)}\cdot(${n(trend)})`):'';
   const vars:Help['vars']=[['yₜ','Фактическое значение',current.actual],['ℓₜ₋₁','Предыдущий уровень',level],['bₜ₋₁','Предыдущий тренд',trend],['sₜ₋ₘ','Предыдущая сезонность',season],['α','Сглаживание уровня',d.params.alpha],['β','Сглаживание тренда',d.params.beta],['γ','Сглаживание сезонности',d.params.gamma]];
   const objective=f`\mathrm{SSE}=\sum_t e_t^2,\quad e_t=y_t-\hat y_{t|t-1}`;
-  const alpha=f`\ell_t=\alpha(y_t-s_{t-m})+(1-\alpha)(\ell_{t-1}+b_{t-1})`;
-  const beta=f`b_t=\beta(\ell_t-\ell_{t-1})+(1-\beta)b_{t-1}`;
-  const gamma=f`s_t=\gamma(y_t-\ell_{t-1}-b_{t-1})+(1-\gamma)s_{t-m}`;
+  vars.push(['φ','Затухание тренда',phi]);
+  const before=f`\ell_{t-1}${hasTrend?'+'+previousTrend:''}`;
+  const alpha=f`\ell_t=\alpha(y_t${m?'-s_{t-m}':''})+(1-\alpha)(${before})`;
+  const beta=f`b_t=\beta(\ell_t-\ell_{t-1})+(1-\beta)${previousTrend}`;
+  const gamma=f`s_t=\gamma(y_t-(${before}))+(1-\gamma)s_{t-m}`;
+  const levelSub=f`${n(level)}${hasTrend?'+'+trendSub:''}`;
+  const updateLevel=f`${n(d.params.alpha)}(${n(current.actual)}${m?' - '+n(season):''})+(1-${n(d.params.alpha)})(${levelSub})=${n(current.level)}`;
   const opt=d.optimization;
   const at=(title:string,meaning:string,formula:string,value:Cell|undefined,v:Help['vars']=vars,extra:Partial<Help>={})=>
     make(title,meaning,formula,value,v,{source:fittedSource,...extra});
   const coef=(name:'alpha'|'beta'|'gamma',symbol:string,formula:string,meaning:string)=>at('Коэффициент сглаживания '+({alpha:'α',beta:'β',gamma:'γ'}[name]),meaning,
     formula+f`,\qquad \theta^*=\arg\min_\theta \mathrm{SSE}(\theta)`,d.params[name],[...vars,['SSE','Целевая функция',d.sse]],
-    {substitution:symbol+'='+n(d.params[name]),limit:'Оценивание '+(opt?.method??'численным методом')+'. Ограничения: 0 ≤ α ≤ 1, 0 ≤ β ≤ α; для сезонной модели 0 ≤ γ ≤ 1 − α. Для Холта сезонная поправка равна нулю.'});
+    {substitution:name==='alpha'?updateLevel:symbol+'='+n(d.params[name]),limit:'Оценивание '+(opt?.method??'численным методом')+'. Допустимые значения 0 ≤ α ≤ 1, 0 ≤ β ≤ α для тренда и 0 ≤ γ ≤ 1 − α для сезонности.'});
   const initial=(part:'level'|'trend'|'seasonal',end=false)=>{
     const state=end?d.final:d.initial;
-    const value=(x:number|number[]|undefined)=>Array.isArray(x)?x.map(fmt).join('; '):x;
+    const value=(x:number|number[]|null|undefined)=>Array.isArray(x)?x.map(fmt).join('; '):x;
     const title=(end?'Конечное':'Начальное')+' состояние: '+({level:'уровень',trend:'тренд',seasonal:'сезонный цикл'}[part]);
     return at(title,end?'Последнее состояние после обновлений на истории.':'Совместно оценённое начальное состояние для минимизации одношаговой SSE.',
       end?f`x_T=F_\theta(x_{T-1},y_T)`:f`x_0^*=\arg\min_{x_0,\theta}\mathrm{SSE}`,value(state[part]),
@@ -117,12 +146,16 @@ export function modelHelp(r:Result,history:number):Record<string,Help>{
     'Последний уровень':initial('level',true),'Последний тренд':initial('trend',true),'Конечное состояние':initial('seasonal',true),
     'Итерации':at('Количество итераций оптимизации','Число итераций, сообщённое оптимизатором.',f`k=\operatorname{nit}`,opt?.iterations,[['nit','Итерации',opt?.iterations]],{substitution:opt?f`k=${opt.iterations}`:undefined,limit:'Число итераций отличается от числа вычислений целевой функции.'}),
     'Сходимость':at('Статус сходимости','Statsmodels проверяет успешное завершение оптимизации по флагу SciPy.',f`\mathrm{accepted}=\mathrm{success}\wedge\operatorname{finite}(\mathrm{SSE})`,opt?.converged?'Подтверждена':null,[['success','Статус оптимизатора',opt?.converged?'Да':null]],{substitution:opt?.converged?f`\mathrm{success}=\mathrm{true}`:undefined,limit:'Успех оптимизации не гарантирует глобальный минимум.'}),
-    'Уровень':at('Обновлённый уровень · '+current.date,'Сглаженный уровень после текущего наблюдения.',alpha,current.level,vars,{substitution:f`${n(d.params.alpha)}(${n(current.actual)}-${n(season)})+(1-${n(d.params.alpha)})(${n(level)}+${n(trend)})=${n(current.level)}`}),
-    'Тренд':at('Обновлённый тренд · '+current.date,'Сглаженное приращение уровня после текущего наблюдения.',beta,current.trend,vars,{substitution:f`${n(d.params.beta)}(${n(current.level)}-${n(level)})+(1-${n(d.params.beta)})\cdot${n(trend)}=${n(current.trend)}`}),
-    'Сезонность':at('Сезонное состояние · '+current.date,'Обновление сезонного эффекта текущей фазы.',gamma,current.seasonal,vars,{substitution:f`${n(d.params.gamma)}(${n(current.actual)}-${n(level)}-${n(trend)})+(1-${n(d.params.gamma)})\cdot${n(season)}=${n(current.seasonal)}`}),
+    'φ':at('Коэффициент затухания φ','Вес предыдущего тренда при переходе на один шаг. Численно оценён вместе с остальными состояниями и параметрами по одношаговой SSE.',
+      f`\phi^*=\arg\min_{\phi\in[0.8,\,0.995]}\mathrm{SSE},\quad \lim_{h\to\infty}\sum_{j=1}^h\phi^j=\frac{\phi}{1-\phi}`,
+      phi,[...vars,['SSE','Одношаговая SSE',d.sse]],{substitution:phi!=null?f`\phi=${n(phi)},\quad \frac{${n(phi)}}{1-${n(phi)}}=${n(phi/(1-phi))}`:undefined,
+        limit:'У обычного Холта вес равен единице на каждом шаге и трендовый вклад равен hb. Сезонная поправка повторяется и в модели с затуханием.'}),
+    'Уровень':at('Обновлённый уровень · '+current.date,'Сглаженный уровень после текущего наблюдения.',alpha,current.level,vars,{substitution:updateLevel}),
+    'Тренд':at('Обновлённый тренд · '+current.date,'Сглаженное приращение уровня после текущего наблюдения.',beta,current.trend,vars,{substitution:f`${n(d.params.beta)}(${n(current.level)}-${n(level)})+(1-${n(d.params.beta)})\cdot(${trendSub})=${n(current.trend)}`}),
+    'Сезонность':at('Сезонное состояние · '+current.date,'Обновление сезонного эффекта текущей фазы.',gamma,current.seasonal,vars,{substitution:f`${n(d.params.gamma)}(${n(current.actual)}-(${levelSub}))+(1-${n(d.params.gamma)})\cdot${n(season)}=${n(current.seasonal)}`}),
     'Одношаговый прогноз':at('Одношаговый прогноз · '+current.date,'Прогноз, вычисленный из состояний до обновления текущим наблюдением.',
-      r.model==='naive'?f`\hat y_{t|t-1}=y_{t-1}`:f`\hat y_{t|t-1}=\ell_{t-1}+b_{t-1}+s_{t-m}`,current.point,vars,
-      {substitution:current.point==null?undefined:r.model==='naive'?n(previous?.actual)+'='+n(current.point):f`${n(level)}+${n(trend)}+${n(season)}=${n(current.point)}`,unavailable:'Для первого наблюдения наивной модели предыдущего значения нет.'}),
+      r.model==='naive'?f`\hat y_{t|t-1}=y_{t-1}`:f`\hat y_{t|t-1}=${before}${m?'+s_{t-m}':''}`,current.point,vars,
+      {substitution:current.point==null?undefined:r.model==='naive'?n(previous?.actual)+'='+n(current.point):f`${levelSub}${m?'+('+n(season)+')':''}=${n(current.point)}`,unavailable:'Для первого наблюдения наивной модели предыдущего значения нет.'}),
     'Ошибка':at('Одношаговый остаток · '+current.date,'Разность наблюдения и одношагового прогноза.',f`e_t=y_t-\hat y_{t|t-1}`,current.error,[['y','Факт',current.actual],['ŷ','Прогноз',current.point]],{substitution:current.error==null?undefined:f`${n(current.actual)}-(${n(current.point)})=${n(current.error)}`}),
     'Средний остаток':at('Средний остаток','Среднее одношаговых остатков до центрирования.',f`\bar e=\frac1{N_e}\sum_t e_t`,mean,[['Nₑ','Доступные остатки',errorRows.length]],{substitution:f`\frac{${d.residual_sum==null?'\\sum_t e_t':n(d.residual_sum)}}{${errorRows.length}}=${n(mean)}`,table:errors}),
     'Центрированный остаток':at('Центрированный остаток · '+current.date,'Остаток за вычетом среднего, используемый в бутстрэпе.',f`e_t^c=e_t-\bar e`,centered,[['eₜ','Исходный остаток',current.error],['ē','Средний остаток',mean]],{substitution:centered==null?undefined:f`${n(current.error)}-(${n(mean)})=${n(centered)}`}),

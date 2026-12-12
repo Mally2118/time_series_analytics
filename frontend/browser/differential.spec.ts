@@ -13,7 +13,11 @@ test('ядро WebAssembly и нативный Statsmodels на 12 рядах',a
     let id=0;
     async function call(path:string,payload:object,dataset:unknown=null,upload?:ArrayBuffer):Promise<any>{
       return new Promise((resolve,reject)=>{
-        worker.onmessage=({data})=>data.error?reject(new Error(data.error)):resolve(data.value);
+        worker.onmessage=({data})=>{
+          if(data.progress)return;
+          if(data.error)reject(new Error(data.error));
+          else resolve(data.value);
+        };
         worker.onerror=()=>reject(new Error('Worker initialization failed'));
         worker.postMessage({id:++id,path,payload,dataset,upload});
       });

@@ -20,7 +20,7 @@ def test_comparison(key, winner):
     k = comp["split"]
     for entry in comp["scores"]:
         if "excluded" in entry:
-            assert entry["id"] == "winters" and period is None
+            assert entry["id"] in engine.SEASONAL and period is None
             continue
         model = engine.fit(entry["id"], series.to_numpy()[:k], period)
         predicted = model.point(len(series) - k)

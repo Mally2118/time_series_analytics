@@ -1,10 +1,11 @@
-export type Model = 'naive' | 'holt' | 'winters';
+export type Model = 'naive' | 'holt' | 'winters' | 'ses' | 'damped_holt' | 'damped_winters';
 export type Cell = string | number | null;
 export type Row = Record<string, Cell>;
 export type Config = { frequencies: Record<string,string>; models: Record<Model,string>; maxHorizon:number; demos:{id:string;name:string}[] };
 export type Preview = { filename:string; sheets:string[]; sheet:string|null; columns:string[]; rows:Cell[][]; count:number; issue?:string };
 export type Dataset = {
-  name:string; valueName:string; units?:string; dates:string[]; values:number[]; trend:number[]; slope:number;
+  name:string; valueName:string; units?:string; indicator?:string; lowerBound?:number|null; upperBound?:number|null;
+  dates:string[]; values:number[]; trend:number[]; slope:number;
   stats:{count:number; start:string; end:string; freq:string; frequency:string; period:number|null;
     mean:number; median:number; min:number; max:number; std:number; variance:number; change:number; relative:number|null};
   acf:number[]|null; decomposition:Record<'trend'|'seasonal'|'resid',(number|null)[]>|null;
@@ -12,23 +13,27 @@ export type Dataset = {
   explanation?:Record<string,number>;
 };
 export type ForecastRow = {date:string;point:number;lower:number;upper:number};
-export type ValidationRow = {date:string;actual:number;point:number;error:number;absolute:number;square:number};
+export type ValidationRow = {date:string;actual:number;point:number;error:number;absolute:number;square:number;origin?:string;step?:number};
+export type ValidationFit = Pick<Details,'params'|'initial'|'final'|'sse'|'optimization'> & {origin:string;train:number};
 export type Score = {id:Model;excluded?:string;mae?:number;mse?:number;rmse?:number;mape?:number|null;
-  absolute_sum?:number;square_sum?:number;relative_sum?:number|null;validation?:ValidationRow[]};
-export type Comparison = { split:number; scores:Score[]; winner:Model };
-export type Settings = {horizon:number; confidence:number; model:Model|'auto'; seed:number};
+  absolute_sum?:number;square_sum?:number;relative_sum?:number|null;validation?:ValidationRow[];
+  horizon_mae?:number[];fits?:ValidationFit[];warnings?:string[]};
+export type Comparison = { split:number; scores:Score[]; winner:Model; mode?:'holdout'|'rolling';
+  horizon?:number; origins?:string[]; warnings?:string[] };
+export type ValidationSettings = {validationMode?:'holdout'|'rolling'; validationHorizon?:number};
+export type Settings = ValidationSettings & {horizon:number; confidence:number; model:Model|'auto'; seed:number};
 export type Details = {
   params:Record<string,number>; initial:{level?:number;trend?:number;seasonal?:number[]};
   final:{last:number;level?:number;trend?:number;seasonal?:number[]};
-  states:Row[]; sse:number; period:number|null; components:{step:number;base:number;trend:number;seasonal:number}[];
+  states:Row[]; sse:number; period:number|null; components:{step:number;base:number;trend:number;seasonal:number;factor?:number}[];
   residual_mean:number; centered:number[]; quantiles:number[]; paths:number;
   residual_sum?:number;
   quantileNeighbors?:{leftRank:number;rightRank:number;weight:number;left:number;right:number}[][];
-  optimization?:{method:string;converged:boolean;iterations:number;level:number;trend:number;seasonal:number[]}|null;
+  optimization?:{method:string;converged:boolean;iterations:number;level:number;trend:number|null;seasonal:number[]}|null;
   diagnostics?:{acf:number[];lag:number;q:number;p:number;cross?:number;total?:number}|null;
 };
 export type Result = {id:string;model:Model;choice?:Settings['model'];trajectory?:number[];reason:string;mae:number;confidence:number;horizon:number;seed:number;
-  forecast:ForecastRow[];details:Details;comparison:Comparison};
+  forecast:ForecastRow[];details:Details;comparison:Comparison;warnings?:string[]};
 export type Bin = {lower:number;upper:number;count:number};
 
 export async function api<T>(url:string, init?:RequestInit):Promise<T> {

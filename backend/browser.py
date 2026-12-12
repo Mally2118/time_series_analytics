@@ -11,7 +11,7 @@ from pandas.tseries.frequencies import to_offset
 from . import data, engine
 
 
-def dispatch(path, p, source, uploaded):
+def dispatch(path, p, source, uploaded, progress=None):
     if path == "/config":
         return {"frequencies": data.FREQUENCIES, "models": engine.NAMES, "maxHorizon": engine.MAX_HORIZON,
                 "demos": [{"id": key, "name": label} for key, (label, _) in data.DEMOS.items()]}
@@ -32,7 +32,8 @@ def dispatch(path, p, source, uploaded):
                 return dict(filename=filename, sheets=sheets, sheet=sheet, columns=frame.columns.tolist(),
                             rows=json.loads(frame.head(10).to_json(orient="values", date_format="iso")), count=len(frame))
             series, offset, period = data.prepare(frame, p["date"], p["value"], p.get("frequency"), p["header"])
-            return dict(data.describe(series, offset, period), name=filename, valueName=p["value"], units=p.get("units", ""))
+            return dict(data.describe(series, offset, period), name=filename, valueName=p["value"],
+                        **data.indicator_metadata(p))
         finally:
             if excel:
                 book.close()
@@ -64,7 +65,10 @@ def dispatch(path, p, source, uploaded):
     stats = source["stats"]
     series = pd.Series(source["values"], index=pd.to_datetime(source["dates"], format="mixed"))
     offset, period = to_offset(stats["freq"]), stats["period"]
-    comp = p.get("comparison") or engine.evaluate(series, period)
+    mode, validation_horizon = p.get("validationMode", "holdout"), p.get("validationHorizon", 1)
+    comp = p.get("comparison")
+    if not comp or comp.get("mode") != mode or (mode == "rolling" and comp["horizon"] != validation_horizon):
+        comp = engine.evaluate(series, period, mode, validation_horizon, progress)
     if path == "/compare":
         return comp
     horizon, confidence, seed = p["horizon"], p["confidence"], p["seed"]
@@ -72,7 +76,8 @@ def dispatch(path, p, source, uploaded):
         raise ValueError("Проверьте горизонт и уровень интервала.")
     if type(seed) is not int or not 0 <= seed <= 2**32-1:
         raise ValueError("Проверьте начальное число генератора.")
-    result, paths = engine.forecast(series, offset, period, comp, horizon, confidence, p["model"], seed)
+    result, paths = engine.forecast(series, offset, period, comp, horizon, confidence, p["model"], seed,
+                                    (source.get("lowerBound"), source.get("upperBound")))
     return dict(result, id=uuid4().hex, comparison=comp,
                 histograms=[engine.histogram(paths, h) for h in range(1, horizon + 1)],
                 trajectory=paths[:, 0].tolist())

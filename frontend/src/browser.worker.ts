@@ -29,10 +29,11 @@ self.onmessage=async({data:{id,path,payload,dataset,upload}})=>{
     py.FS.writeFile('/upload.bin',new Uint8Array(upload??new ArrayBuffer(0)));
     try {
       py.globals.set('request_json',JSON.stringify([path,payload,dataset]));
-      const value=py.runPython("from pathlib import Path\njson.dumps(dispatch(*json.loads(request_json), Path('/upload.bin').read_bytes()), allow_nan=False)");
+      py.globals.set('report_progress',(step:number,total:number,model:string)=>self.postMessage({id,progress:{step,total,model}}));
+      const value=py.runPython("from pathlib import Path\njson.dumps(dispatch(*json.loads(request_json), Path('/upload.bin').read_bytes(), report_progress), allow_nan=False)");
       self.postMessage({id,value:JSON.parse(value)});
     }finally{
-      py.globals.delete('request_json');py.FS.unlink('/upload.bin');
+      py.globals.delete('request_json');py.globals.delete('report_progress');py.FS.unlink('/upload.bin');
     }
   }catch(error){
     const message=String(error).trim().split('\n').at(-1)??'';

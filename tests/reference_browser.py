@@ -37,7 +37,7 @@ def make_reference():
             for score in comp["scores"]:
                 if "excluded" not in score:
                     fit = engine.fit(score["id"],s.to_numpy(),m)
-                    audit = engine.audit(fit,data.dates_json(s.index),m if score["id"]=="winters" else None)
+                    audit = engine.audit(fit,data.dates_json(s.index),m if score["id"] in engine.SEASONAL else None)
                     forecasts[score["id"]] = dict(point=fit.point(5).tolist(), sse=audit["sse"], params=audit["params"])
             row.update(scale=float(max(1,np.ptp(s))), winner=comp["winner"], forecasts=forecasts,
                        mae={a["id"]:a.get("mae") for a in comp["scores"]})

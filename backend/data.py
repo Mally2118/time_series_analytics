@@ -72,6 +72,17 @@ def dates_json(index):
             else stamp.date().isoformat() for stamp in index]
 
 
+def indicator_metadata(p):
+    units, kind = p.get("units") or "", p.get("indicator") or ""
+    lower, upper = p.get("lowerBound"), p.get("upperBound")
+    for bound in (lower, upper):
+        if bound is not None and (type(bound) not in (int, float) or not np.isfinite(bound)):
+            raise ValueError("Допустимые границы должны быть конечными числами.")
+    if lower is not None and upper is not None and lower > upper:
+        raise ValueError("Нижняя допустимая граница должна быть не выше верхней.")
+    return dict(units=units, indicator=kind, lowerBound=lower, upperBound=upper)
+
+
 def parse_date(value):
     if pd.isna(value):
         return pd.NaT

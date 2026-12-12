@@ -12,7 +12,8 @@ export function Formula({children}:{children:string}) {
   return <div className="formula" dangerouslySetInnerHTML={{__html:katex.renderToString(children,{displayMode:true,throwOnError:true})}}/>;
 }
 
-const formulas = {
+const f=String.raw;
+const undamped = {
   naive: [String.raw ` \hat y_{t|t-1}=y_{t-1},\qquad \hat y_{T+h|T}=y_T `],
   holt: [
     String.raw ` \hat y_{t|t-1}=\ell_{t-1}+b_{t-1} `,
@@ -28,6 +29,12 @@ const formulas = {
     String.raw ` \hat y_{T+h|T}=\ell_T+hb_T+s_{T-m+1+((h-1)\bmod m)} `
   ]
 };
+const damp = (formula:string)=>formula.replaceAll(f`b_{t-1}`,f`\phi b_{t-1}`).replace('hb_T',f`b_T\sum_{j=1}^h\phi^j`);
+const formulas:Record<Model,string[]> = {...undamped,
+  ses:[f`\hat y_{t|t-1}=\ell_{t-1},\qquad \ell_t=\alpha y_t+(1-\alpha)\ell_{t-1},\qquad \hat y_{T+h|T}=\ell_T`],
+  damped_holt:undamped.holt.map(damp),
+  damped_winters:undamped.winters.map(damp),
+};
 const scale = String.raw ` \operatorname{MAE}=\frac{\sum|e_i|}{k},\quad
   \operatorname{MSE}=\frac{\sum e_i^2}{k},\quad
   \operatorname{RMSE}=\sqrt{\operatorname{MSE}},\quad
@@ -38,8 +45,10 @@ const quantileFormula = String.raw `[Q_{(1-c)/2}(Y_h^*),\,Q_{(1+c)/2}(Y_h^*)]`;
 export function ModelFormula({model}:{model:Model}) {
   return <>{formulas[model].map(f=><Formula key={f}>{f}</Formula>)}
     <p>{model==='naive'?'y — фактическое наблюдение, t — шаг внутри истории, T — конец истории, h — шаг вперёд. На первом наблюдении одношаговая ошибка не определена.':
-      'y — наблюдение, ŷ — прогноз, ℓ — сглаженный уровень, b — тренд на шаг, α и β — коэффициенты сглаживания. t — шаг внутри ряда, T — конец истории, h — шаг вперёд.'}
-    {model==='winters'&&' s — аддитивное сезонное состояние, γ — коэффициент его обновления, m — длина цикла. Первый прогноз использует первое начальное сезонное состояние.'}</p>
+      'y — наблюдение, ŷ — прогноз, ℓ — сглаженный уровень, α — коэффициент сглаживания. t — шаг внутри ряда, T — конец истории, h — шаг вперёд.'}
+    {(model!=='naive'&&model!=='ses')&&' b — тренд на шаг, β — вес изменения уровня в его обновлении.'}
+    {(model==='winters'||model==='damped_winters')&&' s — аддитивное сезонное состояние, γ — коэффициент его обновления, m — длина цикла.'}
+    {model.startsWith('damped')&&' φ — коэффициент затухания. Оптимизатор оценивает его в границах Statsmodels [0,8; 0,995]. Сумма весов тренда стремится к φ/(1−φ).'}</p>
     {model!=='naive'&&<>
       <Formula>{String.raw`\operatorname{SSE}=\sum_{t=1}^{N}(y_t-\hat y_{t\mid t-1})^2`}</Formula>
       <p>Statsmodels совместно оценивает коэффициенты сглаживания и начальные состояния минимизацией SSE одношаговых ошибок. Оптимизатор ограничивает β ≤ α и, для сезонной модели, γ ≤ 1 − α.</p>
@@ -57,6 +66,9 @@ export function Methodology() {
     <Panel title="Наивная модель"><p>Последнее наблюдение переносится на все будущие периоды. Эта модель служит базой сравнения.</p><ModelFormula model="naive"/></Panel>
     <Panel title="Метод Холта"><p>Экспоненциальное сглаживание обновляет состояния с учётом текущего наблюдения. Метод Холта оценивает уровень и линейный тренд.</p><ModelFormula model="holt"/></Panel>
     <Panel title="Метод Хольта–Уинтерса"><p>Аддитивная модель добавляет к уровню и тренду повторяющиеся сезонные сдвиги. Для обучения нужны минимум два полных цикла и запас наблюдений для оценки состояний.</p><ModelFormula model="winters"/></Panel>
+    <Panel title="Простое экспоненциальное сглаживание"><ModelFormula model="ses"/></Panel>
+    <Panel title="Метод Холта с затуханием"><ModelFormula model="damped_holt"/></Panel>
+    <Panel title="Метод Хольта–Уинтерса с затуханием"><ModelFormula model="damped_winters"/></Panel>
     <Panel title="Оценка точности и выбор модели"><p>Первые ⌊0,8N⌋ наблюдений используются для обучения, остальные — для проверки многошагового прогноза из одной точки. Перемешивание нарушает порядок времени и позволяет использовать будущие значения при обучении. После сравнения по MAE модель обучается на всей истории.</p>
     <Formula>{scale}</Formula><p>Здесь k — размер проверки, e — разность факта и прогноза. MAE усредняет абсолютные отклонения, MSE — квадраты отклонений, RMSE возвращает ошибку к исходной шкале. MAPE измеряется в процентах и требует ненулевых фактических значений. Значения около нуля делают MAPE нестабильной.</p></Panel>
     <Panel title="Прогнозные интервалы и ограничения"><Formula>{residualFormula}</Formula><Formula>{quantileFormula}</Formula>
@@ -65,7 +77,7 @@ export function Methodology() {
     <Panel title="Источники"><ul>
       <li><a href="https://otexts.com/fpp3/exponential-smoothing.html" target="_blank" rel="noreferrer">Hyndman, Athanasopoulos. Forecasting: Principles and Practice. Экспоненциальное сглаживание</a></li>
       <li><a href="https://otexts.com/fpp3/toolbox.html" target="_blank" rel="noreferrer">Hyndman, Athanasopoulos. Оценка точности, проверка и прогнозные интервалы</a></li>
-      <li><a href="https://www.statsmodels.org/stable/generated/statsmodels.tsa.holtwinters.HoltWintersResults.simulate.html" target="_blank" rel="noreferrer">Statsmodels. Рекурсивное моделирование аддитивных инноваций</a></li>
+      <li><a href="https://www.statsmodels.org/stable/generated/statsmodels.tsa.holtwinters.ExponentialSmoothing.html" target="_blank" rel="noreferrer">Statsmodels. Аддитивные модели экспоненциального сглаживания</a></li>
     </ul></Panel>
   </div>;
 }
@@ -86,13 +98,18 @@ export function Mathematics({result,config,data,busy,onModel}:{result:Result;con
       .then(data=>setBins(data.histogram)).catch(e=>{if(!controller.signal.aborted)setIssue(e.message);});
     return ()=>controller.abort();
   },[result.id,step]);
-  const seasonal=result.model==='winters';
+  const seasonal=d.period!=null;
   const smooth=result.model!=='naive';
-  const subs = smooth ? fmt(component.base)+' + '+step+' × ('+fmt(d.final.trend)+')'+(seasonal?' + ('+fmt(component.seasonal)+')':'') : fmt(component.base);
-  const stateFields = ['date','actual',...(smooth?['level','trend']:[]),...(seasonal?['seasonal']:[]),'point','error'];
+  const trending=d.params.beta!=null;
+  const subs = fmt(component.base)+(trending?' + '+fmt(component.factor??step)+' × ('+fmt(d.final.trend)+')':'')+
+    (seasonal?' + ('+fmt(component.seasonal)+')':'');
+  const stateFields = ['date','actual',...(smooth?['level']:[]),...(trending?['trend']:[]),...(seasonal?['seasonal']:[]),'point','error'];
   const t=d.states[history];
   const prior=d.states[history-1];
-  const l=fmt(prior?.level??d.initial.level), b=fmt(prior?.trend??d.initial.trend);
+  const l=fmt(prior?.level??d.initial.level);
+  const b=fmt(prior?.trend??d.initial.trend);
+  const carriedTrend=d.params.phi==null?b:fmt(d.params.phi)+' × ('+b+')';
+  const carriedLevel=l+(trending?' + ('+carriedTrend+')':'');
   const m=d.period??0;
   const s=fmt(m?(d.states[history-m]?.seasonal??d.initial.seasonal?.[history]):0);
   const a=fmt(d.params.alpha), beta=fmt(d.params.beta), gamma=fmt(d.params.gamma);
@@ -111,9 +128,10 @@ export function Mathematics({result,config,data,busy,onModel}:{result:Result;con
     <Panel title="Оценивание параметров модели">
       <ModelFormula model={result.model}/>
       <Metrics help={{...stateHelp,'Сезонный период':seriesHelp(data)['Возможный сезонный цикл']}} items={[[ 'SSE по истории',d.sse],...(smooth?[
-        ['α',d.params.alpha],['β',d.params.beta],['Начальный уровень',d.initial.level],
-        ['Начальный тренд',d.initial.trend],['Последний уровень',d.final.level],['Последний тренд',d.final.trend],
+        ['α',d.params.alpha],['Начальный уровень',d.initial.level],['Последний уровень',d.final.level],
       ] as [string,number|undefined][]:[['Последнее наблюдение',d.final.last]] as [string,number][]),
+      ...(trending?[['β',d.params.beta],['Начальный тренд',d.initial.trend],['Последний тренд',d.final.trend]] as [string,number][]:[]),
+      ...(d.params.phi!=null?[['φ',d.params.phi]] as [string,number][]:[]),
       ...(seasonal?[['γ',d.params.gamma],['Сезонный период',d.period]] as [string,number|null][]:[])]}/>
       {seasonal&&<Table help={stateHelp} headers={['Позиция в цикле','Начальное состояние','Конечное состояние']}
         cellHelp={(i,label)=>{
@@ -135,18 +153,24 @@ export function Mathematics({result,config,data,busy,onModel}:{result:Result;con
         {d.states.map((r,i)=><option key={i} value={i}>{r.date}</option>)}
       </select></label></div>
       <div className="substitution">
-        <p>Факт: {y}. Прогноз <MetricHelp help={stateHelp['Одношаговый прогноз']}/>: {smooth?l+' + ('+b+')'+(seasonal?' + ('+s+')':'')+' = ':prior?fmt(prior.actual)+' = ':''}{fitted}.</p>
+        <p>Факт: {y}. Прогноз <MetricHelp help={stateHelp['Одношаговый прогноз']}/>: {smooth?carriedLevel+(seasonal?' + ('+s+')':'')+' = ':prior?fmt(prior.actual)+' = ':''}{fitted}.</p>
         {t.error!=null&&<p>Ошибка <MetricHelp help={stateHelp['Ошибка']}/>: {y} − ({fitted}) = {fmt(t.error)}.</p>}
         {smooth&&<>
-          <p>Уровень <MetricHelp help={stateHelp['Уровень']}/>: {a} × ({y}{seasonal?' − ('+s+')':''}) + (1 − {a}) × ({l} + ({b})) = {nextLevel}.</p>
-          <p>Тренд <MetricHelp help={stateHelp['Тренд']}/>: {beta} × ({nextLevel} − ({l})) + (1 − {beta}) × ({b}) = {fmt(t.trend)}.</p>
-          {seasonal&&<p>Сезонность <MetricHelp help={stateHelp['Сезонность']}/>: {gamma} × ({y} − ({l}) − ({b})) + (1 − {gamma}) × ({s}) = {fmt(t.seasonal)}.</p>}
+          <p>Уровень <MetricHelp help={stateHelp['Уровень']}/>: {a} × ({y}{seasonal?' − ('+s+')':''}) + (1 − {a}) × ({carriedLevel}) = {nextLevel}.</p>
+          {trending&&<p>Тренд <MetricHelp help={stateHelp['Тренд']}/>: {beta} × ({nextLevel} − ({l})) + (1 − {beta}) × ({carriedTrend}) = {fmt(t.trend)}.</p>}
+          {seasonal&&<p>Сезонность <MetricHelp help={stateHelp['Сезонность']}/>: {gamma} × ({y} − ({carriedLevel})) + (1 − {gamma}) × ({s}) = {fmt(t.seasonal)}.</p>}
         </>}
       </div>
       <Table help={stateHelp} cellHelp={(i,label)=>stateHelp[label]?modelHelp(result,i)[label]:undefined}
-      headers={['Дата','Факт',...(smooth?['Уровень','Тренд']:[]),...(seasonal?['Сезонность']:[]),'Одношаговый прогноз','Ошибка']}
+      headers={['Дата','Факт',...(smooth?['Уровень']:[]),...(trending?['Тренд']:[]),...(seasonal?['Сезонность']:[]),'Одношаговый прогноз','Ошибка']}
       rows={d.states.map(r=>stateFields.map(key=>r[key]))}/></Panel>
     <Panel title="Бутстрэп остатков"><Formula>{residualFormula}</Formula><Formula>{quantileFormula}</Formula>
+      {smooth&&<Formula>{f`y_t^*=\hat y_{t|t-1}^*+\varepsilon_t,\quad
+        \ell_t^*=\ell_{t-1}^*+${trending?f`\phi b_{t-1}^*+`:''}\alpha\varepsilon_t
+        ${trending?f`,\quad b_t^*=\phi b_{t-1}^*+\alpha\beta\varepsilon_t`:''}
+        ${seasonal?f`,\quad s_t^*=s_{t-m}^*+\gamma\varepsilon_t`:''}`}</Formula>}
+      {smooth&&result.trajectory&&<p>Первая симуляция · ε₁ = {fmt(result.trajectory[0])} − ({fmt(result.forecast[0].point)}) =
+        {' '}{fmt(result.trajectory[0]-result.forecast[0].point)}. α = {a}{trending?', β = '+beta+', φ = '+fmt(d.params.phi??1):''}{seasonal?', γ = '+gamma:''}.</p>}
       <Metrics help={{...stateHelp,...predHelp,'Уровень':predHelp['Уровень интервала']}} items={[[ 'Средний остаток',d.residual_mean],['Симуляции',d.paths],['Начальное число',result.seed],
         ['Уровень',Math.round(result.confidence*100)+'%'],['Нижний квантиль',d.quantiles[0]],['Верхний квантиль',d.quantiles[1]],
         ['Нижняя граница',row.lower],['Верхняя граница',row.upper]]}/>
@@ -166,8 +190,8 @@ export function Mathematics({result,config,data,busy,onModel}:{result:Result;con
         MSE <MetricHelp help={scoreHelp('mse',score)}/> = {fmt(score.square_sum)} / {score.validation!.length} = {fmt(score.mse)}<br/>
         RMSE <MetricHelp help={scoreHelp('rmse',score)}/> = √({fmt(score.mse)}) = {fmt(score.rmse)}<br/>
         MAPE <MetricHelp help={scoreHelp('mape',score)}/> {score.mape!=null?'= '+fmt(score.mape)+'%':'не определена'}</p>
-      <Table headers={['Дата','Факт','Прогноз','Ошибка','Абсолютная ошибка','Квадрат ошибки']}
-        rows={score.validation!.map(r=>[r.date,r.actual,r.point,r.error,r.absolute,r.square])}/>
+      <Table headers={['Дата','Отсечение','Шаг','Факт','Прогноз','Ошибка','Абсолютная ошибка','Квадрат ошибки']}
+        rows={score.validation!.map(r=>[r.date,r.origin,r.step,r.actual,r.point,r.error,r.absolute,r.square])}/>
     </Panel>
   </>;
 }

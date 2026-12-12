@@ -78,12 +78,21 @@ class Selection(BaseModel):
     date: str = Field(max_length=1024)
     value: str = Field(max_length=1024)
     frequency: str | None = Field(default=None, max_length=16)
+    units: str = Field(default="", max_length=60)
+    indicator: str = Field(default="", max_length=60)
+    lowerBound: float | None = None
+    upperBound: float | None = None
 
 
-class ForecastParams(BaseModel):
+class ValidationParams(BaseModel):
+    validationMode: Literal["holdout", "rolling"] = "holdout"
+    validationHorizon: int = Field(default=1, ge=1, le=engine.MAX_HORIZON, strict=True)
+
+
+class ForecastParams(ValidationParams):
     horizon: int = Field(ge=1, le=engine.MAX_HORIZON, strict=True)
     confidence: Literal[0.8, 0.9, 0.95, 0.99] = 0.95
-    model: Literal["auto", "naive", "holt", "winters"] = "auto"
+    model: Literal["auto", "naive", "holt", "winters", "ses", "damped_holt", "damped_winters"] = "auto"
     seed: int = Field(default=42, ge=0, le=4294967295, strict=True)
 
 
@@ -156,7 +165,8 @@ def get_preview(request: Request, response: Response, sheet: str):
 
 def set_series(record, frame, selection, name):
     series, offset, period = data.prepare(frame, selection.date, selection.value, selection.frequency)
-    analysis = {**data.describe(series, offset, period), "name": name, "valueName": selection.value}
+    analysis = {**data.describe(series, offset, period), "name": name, "valueName": selection.value,
+                **data.indicator_metadata(selection.model_dump())}
     record.update(dataset=(series, offset, period), analysis=analysis, results={})
     record.pop("comparison", None)
     return analysis
@@ -197,17 +207,21 @@ def computation():
         compute_slots.release()
 
 
-def model_comparison(record):
+def model_comparison(record, params):
     series, _, period = require(record, "dataset", "Сначала подтвердите загрузку ряда.")
-    if "comparison" not in record:
-        record["comparison"] = engine.evaluate(series, period)
-    return record["comparison"]
+    comp = record.get("comparison")
+    if not comp or comp["mode"] != params.validationMode or (
+        params.validationMode == "rolling" and comp["horizon"] != params.validationHorizon
+    ):
+        comp = engine.evaluate(series, period, params.validationMode, params.validationHorizon)
+        record["comparison"] = comp
+    return comp
 
 
 @app.post("/api/compare")
-def compare(request: Request, response: Response):
+def compare(request: Request, response: Response, params: ValidationParams | None = None):
     with session(request, response) as record, computation():
-        return model_comparison(record)
+        return model_comparison(record, params or ValidationParams())
 
 
 @app.post("/api/forecast")
@@ -215,13 +229,15 @@ def predict(params: ForecastParams, request: Request, response: Response):
     with session(request, response) as record, computation():
         dataset = require(record, "dataset", "Сначала подтвердите загрузку ряда.")
         signature = tuple(params.model_dump().values())
+        comp = model_comparison(record, params)
         for result, _, cached in record["results"].values():
             if cached == signature:
-                return {**result, "comparison": record["comparison"]}
+                return {**result, "comparison": comp}
         try:
             result, simulations = engine.forecast(
-                *dataset, model_comparison(record), horizon=params.horizon,
+                *dataset, comp, horizon=params.horizon,
                 confidence=params.confidence, choice=params.model, seed=params.seed,
+                bounds=(record["analysis"]["lowerBound"], record["analysis"]["upperBound"]),
             )
         except (OverflowError, pd.errors.OutOfBoundsDatetime) as exc:
             raise ValueError("Горизонт выходит за пределы допустимых дат.") from exc
@@ -230,7 +246,7 @@ def predict(params: ForecastParams, request: Request, response: Response):
         if len(record["results"]) >= 5:
             del record["results"][next(iter(record["results"]))]
         record["results"][result["id"]] = result, histograms, signature
-        return {**result, "comparison": record["comparison"]}
+        return {**result, "comparison": comp}
 
 
 def get_result(record, key):

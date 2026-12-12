@@ -23,3 +23,11 @@
 .metric-dialog .metric-result{font-weight:800}
 .metric-dialog td{white-space:normal}
 .metric-heading{display:inline-flex;align-items:center;gap:3px}
+.chart-controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin:12px 0}
+.chart-controls label{font-size:.85rem}
+.chart-controls input[type="date"]{display:block;max-width:10rem}
+.chart-controls .chart-precision{display:flex;align-items:center;gap:5px;align-self:center}
+.chart-controls .chart-precision input{width:auto;min-height:auto}
+.chart-block:has(.chart-controls) .chart-download{position:static;display:flex;margin-left:auto}
+.chart-tooltip{font-size:.77rem!important;line-height:1.35!important}
+ul.notice{display:grid;padding-left:34px}
