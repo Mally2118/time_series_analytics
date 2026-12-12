@@ -29,7 +29,8 @@ export type Details = {
   residual_mean:number; centered:number[]; quantiles:number[]; paths:number;
   residual_sum?:number;
   quantileNeighbors?:{leftRank:number;rightRank:number;weight:number;left:number;right:number}[][];
-  optimization?:{method:string;converged:boolean;iterations:number;level:number;trend:number|null;seasonal:number[]}|null;
+  optimization?:{method:string;converged:boolean;iterations:number;level:number;trend:number|null;seasonal:number[];
+    gridStart?:boolean;starts?:number}|null;
   diagnostics?:{acf:number[];lag:number;q:number;p:number;cross?:number;total?:number}|null;
 };
 export type Result = {id:string;model:Model;choice?:Settings['model'];trajectory?:number[];reason:string;mae:number;confidence:number;horizon:number;seed:number;

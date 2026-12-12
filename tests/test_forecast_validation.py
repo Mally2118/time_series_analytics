@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from backend import data, engine
+from tests.reference_browser import cases
 
 
 @pytest.mark.parametrize("name", ["ses", "holt", "damped_holt", "winters", "damped_winters"])
@@ -62,6 +63,13 @@ def test_shared_rolling_origins_and_leakage():
             np.asarray([row["absolute"] for row in rows]).reshape(-1, 6), axis=0))
     with pytest.raises(ValueError, match="две точки"):
         engine.evaluate(series.iloc[:8], None, "rolling", 2)
+
+
+def test_damped_fit_uses_the_better_converged_start():
+    quarter = cases()["quarter"].Value.to_numpy()
+    fitted = engine.fit("damped_holt", quarter, 4)
+    assert fitted.optimization["starts"] == 2
+    assert fitted.model.sse == pytest.approx(169.2318, abs=.02)
 
 
 def test_long_extrapolation_is_reported_without_clipping():

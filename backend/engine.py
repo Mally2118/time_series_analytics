@@ -76,10 +76,18 @@ def fit(name, y, period):
     else:
         raise ValueError("Для сезонной модели нужны два полных цикла.")
     level, trend, seasonal = spec.initial_values()
-    model = spec.fit(optimized=True, method="L-BFGS-B")
-    if not model.mle_retvals.success or not np.isfinite(model.sse):
+    # Damping adds a nonlinear parameter. Try both Statsmodels starts under
+    # the same bounds so a poorer local solution does not depend on the target.
+    candidates = []
+    for grid_start in ((True, False) if name in DAMPED else (True,)):
+        model = spec.fit(optimized=True, method="L-BFGS-B", use_brute=grid_start)
+        if model.mle_retvals.success and np.isfinite(model.sse):
+            candidates.append((model, grid_start))
+    if not candidates:
         raise ValueError("Численная оптимизация не сошлась.")
+    model, grid_start = min(candidates, key=lambda candidate: candidate[0].sse)
     return Fit(y, model, {"method": "L-BFGS-B", "converged": bool(model.mle_retvals.success),
+                          "gridStart": grid_start, "starts": 2 if name in DAMPED else 1,
                           "iterations": int(getattr(model.mle_retvals, "nit", 0)),
                           "level": float(level), "trend": float(trend) if spec.has_trend else None,
                           "seasonal": np.asarray(seasonal).tolist()})

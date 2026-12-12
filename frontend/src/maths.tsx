@@ -141,7 +141,9 @@ export function Mathematics({result,config,data,busy,onModel}:{result:Result;con
             vars:[...stateHelp[label].vars,['j','Позиция в цикле',i+1]]};
         }}
         rows={d.initial.seasonal!.map((n,i)=>[i+1,n,d.final.seasonal![i]])}/>}
-      {d.optimization&&<p>{d.optimization.method} · Сходимость <MetricHelp help={stateHelp['Сходимость']}/> подтверждена · Итераций <MetricHelp help={stateHelp['Итерации']}/>: {d.optimization.iterations}. Стартовые приближения состояний: уровень {fmt(d.optimization.level)}, тренд {fmt(d.optimization.trend)}{seasonal?', сезонные состояния '+d.optimization.seasonal.map(fmt).join('; '):''}.</p>}
+      {d.optimization&&<p>{d.optimization.method} · Сходимость <MetricHelp help={stateHelp['Сходимость']}/> подтверждена · Итераций <MetricHelp help={stateHelp['Итерации']}/> {d.optimization.iterations}.
+        {d.optimization.starts===2&&(' Выбрана меньшая SSE среди сошедшихся решений с двумя стартами Statsmodels. Выбранный старт '+(d.optimization.gridStart?'с поиском по сетке.':'со стандартной инициализацией.'))}
+        {' '}Стартовые состояния · уровень {fmt(d.optimization.level)}{trending?', тренд '+fmt(d.optimization.trend):''}{seasonal?', сезонные состояния '+d.optimization.seasonal.map(fmt).join(', '):''}.</p>}
     </Panel>
     <Panel title="Итоговый точечный прогноз" help={predHelp['Точечный прогноз']}>
       <h3>Подстановка для {row.date}</h3><div className="substitution">{subs} = <strong>{fmt(row.point)}</strong></div>
