@@ -135,7 +135,7 @@ def fit_arima(y):
     p, q = pair
     spec = dict(order=[p,d,q], adf=stationarity, ar=model.arparams.tolist(), ma=model.maparams.tolist(),
                 mean=float(model.params[0]*scale+center) if d == 0 else None, scale=scale, center=center,
-                aic=float(model.aic), llf=float(model.llf), k=len(model.params),
+                aic=float(model.aic), llf=float(model.llf), k=len(model.params), coefficients=model.params.tolist(),
                 candidates=[dict(p=p1,q=q1,aic=float(m.aic) if m is not None else None)
                             for (p1,q1),m in candidates.items()])
     return ArimaFit(y,model,None,scale,center,spec)
