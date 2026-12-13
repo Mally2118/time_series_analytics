@@ -1,17 +1,19 @@
 """Forecasting and audit data, independent of HTTP and UI."""
 from dataclasses import dataclass
+import warnings
 
 import numpy as np
 import pandas as pd
 from statsmodels.tsa.holtwinters import Holt, ExponentialSmoothing, SimpleExpSmoothing
-from statsmodels.tsa.stattools import acf
+from statsmodels.tsa.stattools import acf, adfuller
+from statsmodels.tools.sm_exceptions import ConvergenceWarning, EstimationWarning
 from statsmodels.stats.diagnostic import acorr_ljungbox
 
 from .data import dates_json
 
 NAMES = {"naive": "Наивная", "holt": "Холта", "winters": "Хольта–Уинтерса",
          "ses": "SES", "damped_holt": "Холта с затуханием",
-         "damped_winters": "Хольта–Уинтерса с затуханием"}
+         "arima": "ARIMA"}
 SEASONAL = {"winters", "damped_winters"}
 DAMPED = {"damped_holt", "damped_winters"}
 MAX_ORIGINS = 6
@@ -62,7 +64,86 @@ class Fit:
         return paths
 
 
+@dataclass
+class ArimaFit(Fit):
+    scale: float = 1.
+    center: float = 0.
+    specification: dict | None = None
+
+    def point(self, horizon):
+        return super().point(horizon) * self.scale + self.center
+
+    def fitted(self):
+        values = super().fitted() * self.scale + self.center
+        values[:max(1, self.model.loglikelihood_burn)] = np.nan
+        return values
+
+
+def fit_arima(y):
+    from statsmodels.tsa.arima.model import ARIMA
+
+    if len(y) < 12 or not np.ptp(y):
+        raise ValueError("Для ARIMA нужны минимум 12 наблюдений и непостоянный ряд.")
+    scale = float(np.std(y))
+    center = float(y[0])
+    x = (y-center) / scale
+    d, stationarity = 0, []
+    while len(x) - d >= 20 and d < 3:
+        z = np.diff(x, n=d)
+        if np.ptp(z) <= 1e-10:
+            break
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            checks = [adfuller(z, maxlag=lag, autolag=None, regression="c") for lag in (0, 3)]
+        if not np.isfinite([check[:2] for check in checks]).all():
+            break
+        stationarity.append(dict(d=d, p=[float(check[1]) for check in checks],
+                                 statistic=[float(check[0]) for check in checks]))
+        if d == 2 or min(check[1] for check in checks) < .05 or np.var(np.diff(z)) >= .9 * np.var(z):
+            break
+        d += 1
+    candidates = {}
+
+    def attempt(p, q):
+        if (p, q) in candidates or len(x) - d < 12*(p+q):
+            return
+        candidates[p, q] = None
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ConvergenceWarning)
+                warnings.simplefilter("ignore", EstimationWarning)
+                model = ARIMA(x, order=(p,d,q), trend="c" if d == 0 else "n").fit(
+                    method="statespace", method_kwargs={"maxiter": 50})
+            if model.mle_retvals.get("converged") and np.isfinite(model.aic) and np.isfinite(model.forecast(2)).all():
+                candidates[p,q] = model
+        except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+            pass
+
+    for pair in ((0,0), (1,0), (0,1), (1,1)):
+        attempt(*pair)
+    ranked = lambda: sorted((model.aic, pair) for pair, model in candidates.items() if model is not None)
+    initial = ranked()
+    if initial:
+        _, (p,q) = initial[0]
+        for pair in ((p+1,q), (p,q+1), (p+2,q), (p,q+2)):
+            attempt(*pair)
+    ordered = ranked()
+    if not ordered:
+        raise ValueError("Кандидаты ARIMA не сошлись.")
+    _, pair = ordered[0]
+    model = candidates[pair]
+    p, q = pair
+    spec = dict(order=[p,d,q], adf=stationarity, ar=model.arparams.tolist(), ma=model.maparams.tolist(),
+                mean=float(model.params[0]*scale+center) if d == 0 else None, scale=scale, center=center,
+                aic=float(model.aic), llf=float(model.llf), k=len(model.params),
+                candidates=[dict(p=p1,q=q1,aic=float(m.aic) if m is not None else None)
+                            for (p1,q1),m in candidates.items()])
+    return ArimaFit(y,model,None,scale,center,spec)
+
+
 def fit(name, y, period):
+    if name == "arima":
+        return fit_arima(y)
     if name == "naive":
         return Fit(y)
     if name == "ses":
@@ -98,7 +179,9 @@ def validation_plan(size, period, mode, horizon):
     warnings = []
     if mode == "holdout":
         split = 4 * size // 5
-        return [split], size - split, seasonal_min, warnings
+        if horizon is not None and (type(horizon) is not int or not 1 <= horizon <= size-split):
+            raise ValueError(f"После отсечения 80/20 доступно {size-split} целевых периодов.")
+        return [split], horizon or size - split, seasonal_min, warnings
     if mode != "rolling" or type(horizon) is not int or not 1 <= horizon <= MAX_HORIZON:
         raise ValueError("Проверьте режим и горизонт валидации.")
     first, last = max(6, size // 2), size - horizon
@@ -108,43 +191,46 @@ def validation_plan(size, period, mode, horizon):
     if seasonal_min is not None and seasonal_min < last:
         first = max(first, seasonal_min)
     if last - first + 1 > MAX_ORIGINS:
-        warnings.append(f"Из {last-first+1} допустимых точек равномерно выбрано {MAX_ORIGINS}.")
-    origins = np.linspace(first, last, min(MAX_ORIGINS, last-first+1), dtype=int).tolist()
+        warnings.append(f"Использованы последние {MAX_ORIGINS} из {last-first+1} допустимых отсечений.")
+    origins = list(range(max(first,last-MAX_ORIGINS+1),last+1))
     return origins, horizon, seasonal_min, warnings
 
 
-def evaluate(series, period, mode="holdout", horizon=1, progress=None):
+def evaluate(series, period, mode="holdout", horizon=None, progress=None, model_names=None, start=0):
     values = series.to_numpy()
     dates = dates_json(series.index)
-    origins, steps, seasonal_min, warnings = validation_plan(len(values), period, mode, horizon)
+    origins, steps, seasonal_min, warnings = validation_plan(len(values), period, mode, horizon or 1 if mode == "rolling" else horizon)
     split = origins[0]
     actual = np.concatenate([values[end:end + steps] for end in origins])
-    train_scale = float(np.mean(np.abs(np.diff(values[:split]))))
-    seasonal_ready = seasonal_min is not None and split >= seasonal_min
-    work = len(origins) * sum(key not in SEASONAL or seasonal_ready for key in NAMES)
+    if split-start < 6:
+        raise ValueError("До общей первой точки отсечения требуется минимум 6 наблюдений. Расширьте историю.")
+    train_scale = float(np.mean(np.abs(np.diff(values[start:split]))))
+    seasonal_ready = seasonal_min is not None and split-start >= seasonal_min
+    names = model_names or NAMES
+    work = len(origins) * sum(key not in SEASONAL or seasonal_ready for key in names)
     completed = 0
     scores = []
-    for key in NAMES:
+    for key in names:
         entry = {"id": key}
         try:
             if key in SEASONAL:
                 if seasonal_min is None:
                     raise ValueError("Для этой частоты сезонный период не задан.")
-                if split < seasonal_min:
-                    raise ValueError(f"На первой точке в обучении {split} наблюдений, требуется {seasonal_min}.")
+                if not seasonal_ready:
+                    raise ValueError(f"На первой точке в обучении {split-start} наблюдений, требуется {seasonal_min}.")
             fits, predictions = [], []
             for end in origins:
                 completed += 1
                 if progress:
-                    progress(completed, work, NAMES[key])
+                    progress(completed, work, NAMES.get(key, key))
                 try:
-                    fitted = fit(key, values[:end], period)
+                    fitted = fit(key, values[start:end], period)
                 except ValueError as exc:
                     raise ValueError(f"{dates[end-1]}: {exc}") from exc
                 predictions.append(fitted.point(steps))
                 if fitted.model is not None:
-                    summary = audit(fitted, dates[:end], period if key in SEASONAL else None, include_states=False)
-                    fits.append(dict(summary, origin=dates[end-1], train=end))
+                    summary = audit(fitted, dates[start:end], period if key in SEASONAL else None, include_states=False)
+                    fits.append(dict(summary, origin=dates[end-1], train=end-start))
             pred = np.concatenate(predictions)
             error = actual - pred
             if not np.isfinite(error).all():
@@ -171,7 +257,7 @@ def evaluate(series, period, mode="holdout", horizon=1, progress=None):
             if key in {"holt", "winters"}:
                 for summary, end in zip(fits, origins):
                     drift = steps * abs(summary["final"]["trend"])
-                    spread = float(np.quantile(values[:end], .95) - np.quantile(values[:end], .05))
+                    spread = float(np.quantile(values[start:end], .95) - np.quantile(values[start:end], .05))
                     if drift > spread:
                         issues.append(f"Отсечение {summary['origin']}: |H·b| = {drift:.4g} > "
                                       f"P95 − P05 обучения = {spread:.4g}. Сильная линейная экстраполяция.")
@@ -181,9 +267,13 @@ def evaluate(series, period, mode="holdout", horizon=1, progress=None):
             entry["excluded"] = str(exc)
         scores.append(entry)
     winner = min((score for score in scores if "mae" in score), key=lambda score: score["mae"])
+    baseline = next(score["mae"] for score in scores if score["id"] == "naive")
+    for score in scores:
+        if "mae" in score:
+            score["skill"] = 1 - score["mae"]/baseline if baseline else None
     if len(actual) < 10:
         warnings.append(f"Проверка содержит {len(actual)} ошибок на модель (< 10). MAE может быть нестабильной.")
-    return {"split": split, "scores": scores, "winner": winner["id"], "mode": mode,
+    return {"split": split-start, "scores": scores, "winner": winner["id"], "mode": mode,
             "horizon": steps, "origins": [dates[end-1] for end in origins], "warnings": warnings}
 
 
@@ -195,7 +285,7 @@ def audit(fitted, dates, period, include_states=True):
              "error": float(errors[i]) if np.isfinite(errors[i]) else None}
             for i, date in enumerate(dates)] if include_states else []
     params, initial, final = {}, {}, {"last": float(y[-1])}
-    if model is not None:
+    if model is not None and not isinstance(fitted, ArimaFit):
         p = model.params
         params = {"alpha": float(p["smoothing_level"])}
         initial = {"level": float(p["initial_level"])}
@@ -217,6 +307,7 @@ def audit(fitted, dates, period, include_states=True):
             for i, row in enumerate(rows):
                 row["seasonal"] = float(model.season[i])
     return {"params": params, "initial": initial, "final": final, "states": rows,
+            "arima": fitted.specification if isinstance(fitted, ArimaFit) else None,
             "sse": float(np.nansum(errors ** 2)), "period": period, "optimization": fitted.optimization}
 
 
@@ -280,6 +371,43 @@ def forecast_end(series, offset, horizon):
     return dates_json([series.index[-1] + horizon * offset])[0]
 
 
+def history_window(series, params):
+    dates = dates_json(series.index)
+    mode = params.get("trainingPreset") or "all"
+    first, last = "", ""
+    if mode in ("3", "5", "10"):
+        first = (series.index[-1] - pd.DateOffset(years=int(mode))).date().isoformat()
+    elif mode == "custom":
+        first, last = params.get("trainingFrom") or "", params.get("trainingTo") or ""
+        if not first or not last or first > last:
+            raise ValueError("Укажите допустимое начало и окончание истории.")
+    elif mode != "all":
+        raise ValueError("Неизвестный обучающий период.")
+    start = next((i for i,date in enumerate(dates) if date[:10] >= first),len(dates))
+    end = next((i for i,date in enumerate(dates) if last and date[:10] > last),len(dates))
+    if end-start < 8:
+        raise ValueError("В выбранной истории требуется минимум 8 наблюдений.")
+    return start,end
+
+
+def compare_window(series, offset, period, params, cached=None, progress=None):
+    start,end = history_window(series,params)
+    mode = params.get("validationMode","holdout")
+    horizon = params.get("validationHorizon") or (1 if mode == "rolling" else None)
+    key = [mode,horizon,start,end]
+    if cached and cached.get("key") == key:
+        return cached,series.iloc[start:end]
+    selected = series.iloc[start:end]
+    comparison = evaluate(series.iloc[:end],period,mode,horizon,progress,start=start)
+    comparison.update(key=key, training=dict(start=dates_json(selected.index[:1])[0],
+        end=dates_json(selected.index[-1:])[0], count=len(selected), excluded=len(series)-len(selected),
+        preset=params.get("trainingPreset") or "all"))
+    if start or end != len(series):
+        from .data import describe
+        comparison["analysis"] = describe(selected,offset,period)
+    return comparison,selected
+
+
 def forecast(series, offset, period, comparison, horizon, confidence, choice="auto", seed=42, bounds=None,
              residual_window="all", residual_from="", residual_to=""):
     key = comparison["winner"] if choice == "auto" else choice
@@ -289,6 +417,21 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
     fitted = fit(key, series.to_numpy(), period)
     points = fitted.point(horizon)
     details = audit(fitted, dates_json(series.index), period if key in SEASONAL else None)
+    if isinstance(fitted, ArimaFit):
+        prediction = fitted.model.get_forecast(horizon)
+        limits = np.asarray(prediction.conf_int(alpha=1-confidence)) * fitted.scale + fitted.center
+        if not np.isfinite(limits).all() or not np.isfinite(points).all():
+            raise ValueError("ARIMA вернула нечисловой прогноз.")
+        dates = dates_json(pd.date_range(series.index[-1], periods=horizon+1, freq=offset)[1:])
+        se = (np.asarray(prediction.se_mean)*fitted.scale).tolist()
+        errors = [row["error"] for row in details["states"] if row["error"] is not None]
+        components = [dict(step=i,base=float(point),trend=0.,seasonal=0.) for i,point in enumerate(points,1)]
+        return dict(model=key, reason="ARIMA обучена на выбранной истории.", mae=score["mae"], confidence=confidence,
+                    seed=seed, horizon=horizon, warnings=forecast_warnings(series,key,score,comparison,components,points,dates,None,bounds),
+                    forecast=[dict(date=date,point=float(point),lower=float(lo),upper=float(hi))
+                              for date,point,(lo,hi) in zip(dates,points,limits)],
+                    details=dict(details, components=components, standard_errors=se, centered=[], paths=0,
+                                 residual_mean=float(np.mean(errors)), quantiles=[(1-confidence)/2,(1+confidence)/2])), None
     rows = [(i, row) for i, row in enumerate(details["states"]) if row["error"] is not None]
     all_errors = np.array([row["error"] for _, row in rows])
     if residual_window in ("24", "36", "60"):

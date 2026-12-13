@@ -6,7 +6,7 @@ import type { Cell, Comparison, Dataset, Result, Score } from './types';
 const f=String.raw;
 const names={naive:'Наивная модель',holt:'Метод Холта',winters:'Метод Хольта–Уинтерса',
   ses:'Простое экспоненциальное сглаживание',damped_holt:'Метод Холта с затуханием',
-  damped_winters:'Метод Хольта–Уинтерса с затуханием'};
+  arima:'ARIMA'};
 const testSource='Модель обучается на наблюдениях до соответствующей точки отсечения включительно.';
 const fittedSource='Результат обучения указанной модели на всём подтверждённом ряде.';
 const bootstrap='Одношаговый остаток — наблюдение минус прогноз модели. Из остатков вычитается среднее, затем ошибки выбираются с возвращением. Каждая траектория добавляет ошибку к прогнозу и обновляет состояния (у наивной модели ошибки накапливаются). Границы — квантили значений траекторий на выбранном шаге.';
@@ -22,7 +22,7 @@ export function sampleHelp(data:Dataset,split=Math.floor(.8*data.stats.count),h?
   };
 }
 
-export function scoreHelp(key:'mae'|'mse'|'rmse'|'mape'|'delta',s?:Score,base?:Score):Help{
+export function scoreHelp(key:'mae'|'mse'|'rmse'|'mape'|'delta'|'skill',s?:Score,base?:Score):Help{
   const k=s?.validation?.length;
   const unavailable=s?.excluded??(key==='mape'&&s?.validation?.some(row=>row.actual===0)?'MAPE не определена: в проверочной выборке есть нулевые значения.':key==='delta'&&base?.mae===0?'MAE наивной модели равна нулю; деление невозможно.':'Выберите ячейку модели с доступным расчётом.');
   const valid=s?.validation;
@@ -33,6 +33,11 @@ export function scoreHelp(key:'mae'|'mse'|'rmse'|'mape'|'delta',s?:Score,base?:S
   if(key==='mse')return make('Средняя квадратичная ошибка (MSE)','Средний квадрат ошибки; сильнее реагирует на крупные ошибки.',f`\mathrm{MSE}=\frac1k\sum_i e_i^2`,s?.mse,[...vars,['Σe²','Сумма квадратов ошибок',s?.square_sum]],{...common,substitution:k?f`\frac{${n(s?.square_sum)}}{${k}}=${n(s?.mse)}`:undefined,limit:'Измеряется в квадратах исходных единиц.'});
   if(key==='rmse')return make('Корень из средней квадратичной ошибки (RMSE)','Масштаб ошибки в исходных единицах с большим весом крупных промахов.',f`\mathrm{RMSE}=\sqrt{\mathrm{MSE}}`,s?.rmse,[...vars,['MSE','Средний квадрат ошибок',s?.mse]],{...common,substitution:k?f`\sqrt{${n(s?.mse)}}=${n(s?.rmse)}`:undefined});
   if(key==='mape')return make('Средняя абсолютная процентная ошибка (MAPE)','Средний модуль ошибки относительно масштаба факта.',f`\mathrm{MAPE}=\frac{100}{k}\sum_i\left|\frac{e_i}{y_i}\right|`,s?.mape==null?null:fmt(s.mape)+'%',[...vars,['Σ|e/y|','Сумма относительных ошибок',s?.relative_sum]],{...common,substitution:k&&s?.relative_sum!=null?f`\frac{100}{${k}}\cdot${n(s.relative_sum)}=${n(s.mape)}\%`:undefined,limit:'Требуются ненулевые фактические значения. Значения около нуля делают MAPE нестабильной.'});
+  if(key==='skill')return make('Преимущество к наивной','Положительный Skill означает меньшую MAE. Нуль означает равенство, отрицательное значение — большую MAE.',
+    f`S=1-\frac{\mathrm{MAE}_{\mathrm{model}}}{\mathrm{MAE}_{\mathrm{naive}}}`,s?.skill,
+    [['MAE модели','Проверочная ошибка',s?.mae],['MAE наивной','Базовая ошибка',base?.mae]],
+    {substitution:s?.skill!=null?f`1-\frac{${n(s.mae)}}{${n(base?.mae)}}=${n(s.skill)}`:undefined,
+      unavailable:'При нулевой MAE наивной модели Skill не определён.'});
   const delta=base?.mae&&s?.mae!=null?100*(s.mae/base.mae-1):null;
   return make('Изменение MAE относительно наивной модели','Отрицательное значение означает уменьшение ошибки относительно базового прогноза.',f`\Delta_{\mathrm{MAE}}=100\left(\frac{\mathrm{MAE}_{\mathrm{model}}}{\mathrm{MAE}_{\mathrm{naive}}}-1\right)`,delta==null?null:fmt(delta)+'%',[['MAE модели','Текущая модель',s?.mae],['MAE наивной','Базовая модель',base?.mae]],{...common,substitution:delta==null?undefined:f`100\left(\frac{${n(s?.mae)}}{${n(base?.mae)}}-1\right)=${n(delta)}\%`});
 }
@@ -41,7 +46,7 @@ export function validationHelp(comp:Comparison|null):Help{
   const k=comp?.origins?.length, h=comp?.horizon;
   const best=comp?.scores.find(s=>s.id===comp.winner);
   return make('Хронологическая проверка',
-    'В режиме 80/20 используется одна точка после первых ⌊0,8N⌋ наблюдений. В скользящей проверке обучение расширяется до каждой из общих точек отсечения, начиная с max(6, ⌊N/2⌋) или с достаточной длины для сезонных моделей. При необходимости берутся до шести равномерно распределённых точек. В сравнение входят модели с успешным расчётом на всех точках.',
+    'В режиме 80/20 используется одна точка после первых ⌊0,8N⌋ календарных наблюдений. Скользящая проверка берёт до шести последних допустимых отсечений. Начало обучения можно выбрать отдельно. При общем конце истории целевые даты фиксированы для всех начал.',
     f`e_{j,h}=y_{T_j+h}-\hat y_{T_j+h|T_j},\qquad \mathrm{MAE}=\frac{\sum_{j=1}^K\sum_{h=1}^H |e_{j,h}|}{KH}`,
     best?.mae,[['K','Точек отсечения',k],['H','Горизонт проверки',h],['Σ|e|','Сумма по лучшей модели',best?.absolute_sum]],
     {substitution:k&&h&&best?f`\frac{${n(best.absolute_sum)}}{${k}\cdot${h}}=${n(best.mae)}`:undefined,
@@ -51,6 +56,28 @@ export function validationHelp(comp:Comparison|null):Help{
 
 export function forecastHelp(r:Result,i=0):Record<string,Help>{
   const row=r.forecast[i],d=r.details,c=d.components[i],h=i+1,m=d.period??0;
+  if(d.arima){
+    const [p,diff,q]=d.arima.order, se=d.standard_errors![i];
+    const interval=(side:'lower'|'upper')=>make(side==='lower'?'Нижняя граница':'Верхняя граница',
+      'Гауссовский интервал условен на оценённых параметрах. Стандартную ошибку выдаёт фильтр Калмана Statsmodels.',
+      f`B_h=\hat y_{T+h|T}\pm z_{(1+c)/2}\sigma_h`,row[side],
+      [['ŷ','Точечный прогноз',row.point],['σ','Стандартная ошибка',se],['c','Доверительный уровень',r.confidence]],
+      {substitution:f`${n(row.point)}+\left(${n((row[side]-row.point)/se)}\right)\cdot${n(se)}=${n(row[side])}`});
+    return {
+      'Модель':make('ARIMA','Порядки подбираются на обучении. Автовыбор модели использует MAE на проверке.',f`\mathrm{ARIMA}(p,d,q)`,
+        `ARIMA(${p}, ${diff}, ${q})`,[['p','Порядок AR',p],['d','Разности',diff],['q','Порядок MA',q]]),
+      'Точечный прогноз':make('Точечный прогноз · '+row.date,'Условное среднее из прогноза состояния Statsmodels.',
+        f`\Phi(B)(1-B)^d(y_t-\mu)=\Theta(B)\varepsilon_t`,row.point,
+        [['φ','AR',d.arima.ar.map(fmt).join(', ')],['θ','MA',d.arima.ma.map(fmt).join(', ')],['μ','Средний уровень',d.arima.mean],['h','Шаг',h]],
+        {substitution:f`\hat y_{T+${h}|T}=${n(row.point)}`}),
+      'Нижняя граница':interval('lower'),'Верхняя граница':interval('upper'),
+      'Ширина интервала':make('Ширина интервала','Разность квантилей.',f`U_h-L_h`,row.upper-row.lower,[],
+        {substitution:f`${n(row.upper)}-(${n(row.lower)})=${n(row.upper-row.lower)}`}),
+      'К последнему наблюдению':make('Изменение к последнему наблюдению','Разность точки и наблюдения.',f`\hat y_{T+h|T}-y_T`,row.point-d.final.last,[],
+        {substitution:f`${n(row.point)}-(${n(d.final.last)})=${n(row.point-d.final.last)}`}),
+      'Прогнозный шаг':make('Прогнозный шаг','Дата по календарной частоте.',f`T+h`,h,[['Дата','Целевое наблюдение',row.date]]),
+    };
+  }
   const smooth=r.model!=='naive',winter=m>0,trend=d.params.beta!=null,phi=d.params.phi;
   const position=m?(i%m)+1:null;
   const factor=phi!=null?f`\sum_{j=1}^h\phi^j`:'h';

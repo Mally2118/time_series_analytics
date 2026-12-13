@@ -1,9 +1,8 @@
+/// <reference types="vite/client" />
 import data from '../../backend/data.py?raw';
 import engine from '../../backend/engine.py?raw';
 import bridge from '../../backend/browser.py?raw';
-import annual from '../../examples/annual.tsv?raw';
-import monthly from '../../examples/monthly.tsv?raw';
-import stable from '../../examples/stable.tsv?raw';
+const examples=import.meta.glob('../../examples/*.tsv',{eager:true,query:'?raw',import:'default'}) as Record<string,string>;
 
 const runtime = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
 async function setup(){
@@ -14,7 +13,7 @@ async function setup(){
   py.FS.mkdirTree('/app/examples');
   for(const [name,source] of Object.entries({
     'backend/__init__.py':'','backend/data.py':data,'backend/engine.py':engine,'backend/browser.py':bridge,
-    'examples/annual.tsv':annual,'examples/monthly.tsv':monthly,'examples/stable.tsv':stable,
+    ...Object.fromEntries(Object.entries(examples).map(([name,value])=>[name.replace('../../',''),value])),
   })) py.FS.writeFile('/app/'+name,source);
   await py.runPythonAsync("import sys, json\nsys.path.insert(0, '/app')\nfrom backend.browser import dispatch");
   return py;

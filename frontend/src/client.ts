@@ -11,9 +11,10 @@ let dataset:Dataset|null=null;
 let comparison:Comparison|null=null;
 let upload:File|null=null;
 const results=new Map<string,BrowserResult>();
+const forecastKeys=new Map<string,string>();
 
 export function restoreClient(data:Dataset|null, comp:Comparison|null, ...saved:(Result|null)[]){
-  dataset=data; comparison=comp; results.clear();
+  dataset=data; comparison=comp; results.clear();forecastKeys.clear();
   for(const result of saved) if(result) results.set(result.id,result as BrowserResult);
 }
 export function clearClient(){
@@ -71,10 +72,18 @@ export async function browserApi(url:string,init?:RequestInit){
     comparison=await request(path,{...body,comparison}) as Comparison;return comparison;
   }
   if(path==='/forecast'){
+    const key=JSON.stringify(body);
+    const saved=results.get(forecastKeys.get(key)??'');
+    if(saved){comparison=saved.comparison;return saved;}
     const result=await request(path,{...body,comparison}) as BrowserResult;
     comparison=result.comparison;
     results.set(result.id,result);
-    if(results.size>5)results.delete(results.keys().next().value!);
+    forecastKeys.set(key,result.id);
+    if(results.size>5){
+      const evicted=results.keys().next().value!;
+      results.delete(evicted);
+      for(const [request,id] of forecastKeys)if(id===evicted)forecastKeys.delete(request);
+    }
     return result;
   }
   if(path.startsWith('/calculations/')){

@@ -86,7 +86,10 @@ class Selection(BaseModel):
 
 class ValidationParams(BaseModel):
     validationMode: Literal["holdout", "rolling"] = "holdout"
-    validationHorizon: int = Field(default=1, ge=1, le=engine.MAX_HORIZON, strict=True)
+    validationHorizon: int | None = Field(default=None, ge=1, le=engine.MAX_HORIZON, strict=True)
+    trainingPreset: Literal["all","3","5","10","custom"] = "all"
+    trainingFrom: str = ""
+    trainingTo: str = ""
 
 
 class ForecastParams(ValidationParams):
@@ -95,7 +98,7 @@ class ForecastParams(ValidationParams):
     residualTo: str = ""
     horizon: int = Field(ge=1, le=engine.MAX_HORIZON, strict=True)
     confidence: Literal[0.8, 0.9, 0.95, 0.99] = 0.95
-    model: Literal["auto", "naive", "holt", "winters", "ses", "damped_holt", "damped_winters"] = "auto"
+    model: Literal["auto", "naive", "holt", "winters", "ses", "damped_holt", "arima"] = "auto"
     seed: int = Field(default=42, ge=0, le=4294967295, strict=True)
 
 
@@ -134,7 +137,7 @@ def preview(book, sheet):
 @app.get("/api/config")
 def config():
     return {"frequencies": data.FREQUENCIES, "models": engine.NAMES, "maxHorizon": engine.MAX_HORIZON,
-            "demos": [{"id": key, "name": name} for key, (name, _) in data.DEMOS.items()]}
+            "demos": data.demo_catalog()}
 
 
 @app.post("/api/upload")
@@ -191,7 +194,7 @@ def demo(key: str, request: Request, response: Response):
     name, filename = data.DEMOS[key]
     with session(request, response) as record:
         frame = pd.read_csv(data.EXAMPLES / filename, sep="\t")
-        return set_series(record, frame, Selection(date="Date", value="Value"), name + " · синтетические данные")
+        return set_series(record, frame, Selection(date="Date", value="Value",units=data.DEMO_UNITS.get(key,"")), name)
 
 
 @app.get("/api/analysis")
@@ -211,20 +214,16 @@ def computation():
 
 
 def model_comparison(record, params):
-    series, _, period = require(record, "dataset", "Сначала подтвердите загрузку ряда.")
-    comp = record.get("comparison")
-    if not comp or comp["mode"] != params.validationMode or (
-        params.validationMode == "rolling" and comp["horizon"] != params.validationHorizon
-    ):
-        comp = engine.evaluate(series, period, params.validationMode, params.validationHorizon)
-        record["comparison"] = comp
-    return comp
+    series, offset, period = require(record, "dataset", "Сначала подтвердите загрузку ряда.")
+    comp,selected = engine.compare_window(series,offset,period,params.model_dump(),record.get("comparison"))
+    record["comparison"] = comp
+    return comp,selected
 
 
 @app.post("/api/compare")
 def compare(request: Request, response: Response, params: ValidationParams | None = None):
     with session(request, response) as record, computation():
-        return model_comparison(record, params or ValidationParams())
+        return model_comparison(record, params or ValidationParams())[0]
 
 
 @app.post("/api/forecast")
@@ -232,13 +231,13 @@ def predict(params: ForecastParams, request: Request, response: Response):
     with session(request, response) as record, computation():
         dataset = require(record, "dataset", "Сначала подтвердите загрузку ряда.")
         signature = tuple(params.model_dump().values())
-        comp = model_comparison(record, params)
+        comp,selected = model_comparison(record, params)
         for result, _, cached in record["results"].values():
             if cached == signature:
                 return {**result, "comparison": comp}
         try:
             result, simulations = engine.forecast(
-                *dataset, comp, horizon=params.horizon,
+                selected, *dataset[1:], comp, horizon=params.horizon,
                 confidence=params.confidence, choice=params.model, seed=params.seed,
                 bounds=(record["analysis"]["lowerBound"], record["analysis"]["upperBound"]),
                 residual_window=params.residualWindow, residual_from=params.residualFrom, residual_to=params.residualTo,
@@ -246,7 +245,7 @@ def predict(params: ForecastParams, request: Request, response: Response):
         except (OverflowError, pd.errors.OutOfBoundsDatetime) as exc:
             raise ValueError("Горизонт выходит за пределы допустимых дат.") from exc
         result["id"] = uuid4().hex
-        histograms = [engine.histogram_counts(path) for path in simulations]
+        histograms = [engine.histogram_counts(path) for path in simulations] if simulations is not None else []
         if len(record["results"]) >= 5:
             del record["results"][next(iter(record["results"]))]
         record["results"][result["id"]] = result, histograms, signature
@@ -254,10 +253,12 @@ def predict(params: ForecastParams, request: Request, response: Response):
 
 
 @app.get("/api/forecast-end")
-def forecast_end(request: Request, response: Response, horizon: int):
+def forecast_end(request: Request, response: Response, horizon: int, trainingPreset: str = "all",
+                 trainingFrom: str = "", trainingTo: str = ""):
     with session(request, response) as record:
         series, offset, _ = require(record, "dataset", "Подтвердите загрузку ряда.")
-        return {"date": engine.forecast_end(series, offset, horizon)}
+        start,end = engine.history_window(series,locals())
+        return {"date": engine.forecast_end(series.iloc[start:end], offset, horizon)}
 
 
 def get_result(record, key):
@@ -270,9 +271,9 @@ def get_result(record, key):
 def calculations(key: str, request: Request, response: Response, step: int = 1):
     with session(request, response) as record:
         result, histograms, _ = get_result(record, key)
-        if not 1 <= step <= len(histograms):
+        if not 1 <= step <= result["horizon"]:
             raise ValueError("Этот шаг выходит за горизонт прогноза.")
-        return {"histogram": engine.histogram_rows(*histograms[step - 1]), "details": result["details"],
+        return {"histogram": engine.histogram_rows(*histograms[step - 1]) if histograms else [], "details": result["details"],
                 "forecast": result["forecast"][step - 1]}
 
 

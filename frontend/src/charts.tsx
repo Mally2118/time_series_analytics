@@ -6,7 +6,15 @@ import { LineChart, BarChart } from 'echarts/charts';
 import { GridComponent, LegendComponent, LegendScrollComponent, TooltipComponent, ToolboxComponent, DataZoomComponent, MarkLineComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { Download } from 'lucide-react';
-import type { Comparison, Dataset, Result, ValidationRow } from './types';
+import type { Comparison, Dataset, Model, Result, ValidationRow } from './types';
+import { chartNumber as short } from './types';
+export const modelColors:Record<Model,string>={naive:'#008581',ses:'#ba394f',holt:'#ba641d',
+  damped_holt:'#397531',winters:'#803bba',arima:'#434b59'};
+const modelStyle=(model:Model)=>({id:model,triggerLineEvent:true,itemStyle:{color:modelColors[model]},
+  symbol:({naive:'circle',ses:'rect',holt:'triangle',damped_holt:'diamond',winters:'roundRect',arima:'pin'})[model],
+  lineStyle:{color:modelColors[model],type:({naive:'dotted',ses:'solid',holt:'dashed',
+    damped_holt:'solid',winters:'dashed',arima:'solid'})[model],width:2},
+  emphasis:{focus:'series',lineStyle:{width:4},scale:true}});
 
 use([LineChart,BarChart,GridComponent,LegendComponent,LegendScrollComponent,TooltipComponent,ToolboxComponent,DataZoomComponent,MarkLineComponent,CanvasRenderer]);
 const colors = ['#264fdd','#07a296','#ca7733','#803bba','#a94653','#526e27','#54647a'];
@@ -15,15 +23,15 @@ export const line = (name:string, data:(number|null)[], extra:object = {}) =>
 const boundary = (date:string) => ({silent:true,symbol:'none',label:{show:false},
   lineStyle:{color:'#7686a2',type:'dashed'},data:[{xAxis:date}]});
 
-type TipItem = {axisValue:string|number;seriesName:string;value:number|null};
-const short = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:4});
+type TipItem = {axisValue:string|number;seriesName:string;value:number|null;color?:string};
 const display = (value:number, full:boolean) => full ? String(value) : short.format(value);
 const escapeTip = (value:string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 
-export function Chart({labels, series, label, zoom = true, legend, calendar, units, validation, band, future, forecastName, controls}:{
+export function Chart({labels, series, label, zoom = true, legend, calendar, units, validation, band, future, forecastName, controls,
+  tooltipModel, forecastComparison=false}:{
   labels:(string|number)[];series:object[];label:string;zoom?:boolean;legend?:string[];
   calendar?:string[];units?:string;validation?:Map<string,Map<string,ValidationRow>>;band?:[string,string];
-  future?:Result['forecast'];forecastName?:string;controls?:ReactNode;
+  future?:Result['forecast'];forecastName?:string;controls?:ReactNode;tooltipModel?:string;forecastComparison?:boolean;
 }) {
   const block=useRef<HTMLDivElement>(null);
   const element = useRef<HTMLDivElement>(null);
@@ -36,6 +44,7 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
   const [maxY,setMaxY]=useState('');
   const [expanded,setExpanded]=useState(false);
   const precision=useRef(false);
+  const hovered=useRef('');
   useEffect(()=>{
     const node=element.current!;
     const instance=init(node);
@@ -53,6 +62,22 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
         const date=String(items[0]?.axisValue??'');
         const number=(value:number)=>display(value,precision.current);
         const suffix=units?' '+units:'';
+        if(forecastComparison){
+          const entries=items.flatMap(item=>{
+            const row=validation?.get(item.seriesName)?.get(date);
+            return row&&typeof item.value==='number'?[{item,row}]:[];
+          });
+          const actual=entries[0]?.row.actual??items.find(item=>item.seriesName==='Фактические значения')?.value;
+          const selected=entries.find(({item})=>item.seriesName===hovered.current)??entries.find(({item})=>item.seriesName===tooltipModel);
+          const rows=tooltipModel?(selected?[selected]:[]):entries;
+          const html=rows.map(({item,row})=>{
+            const color=typeof item.color==='string'&&/^#[a-f0-9]{6}$/i.test(item.color)?item.color:'#434b59';
+            return '<tr><td><span class="model-dot" style="background:'+color+'"></span>'+escapeTip(item.seriesName)+'</td><td>'+
+              number(row.point)+'</td><td>'+number(row.absolute)+'</td></tr>';
+          }).join('');
+          return '<strong>'+escapeTip(date)+'</strong><div>Факт: '+(actual==null?'—':escapeTip(number(actual)+suffix))+'</div>'+
+            (rows.length?'<table><thead><tr><th>Модель</th><th>Прогноз</th><th>|Ошибка|</th></tr></thead><tbody>'+html+'</tbody></table>':'');
+        }
         const forecast=future?.find(row=>row.date===date);
         return [date,...items.flatMap(item=>{
           if(band?.includes(item.seriesName)){
@@ -91,7 +116,15 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
       instance.on('legendselectchanged',onLegend);
       return ()=>{instance.off('legendselectchanged',onLegend);};
     }
-  },[labels,series,zoom,legend,calendar,units,validation,band,future,forecastName]);
+  },[labels,series,zoom,legend,calendar,units,validation,band,future,forecastName,tooltipModel,forecastComparison]);
+  useEffect(()=>{
+    const instance=chart.current!;
+    const mark=(event:unknown)=>{hovered.current=(event as {seriesName?:string}).seriesName??'';};
+    const clear=()=>{hovered.current='';};
+    instance.on('mouseover','series',mark);
+    instance.on('globalout',clear);
+    return ()=>{instance.off('mouseover',mark);instance.off('globalout',clear);};
+  },[]);
   useEffect(()=>{
     const min=minY===''?null:Number(minY), max=maxY===''?null:Number(maxY);
     if((min!=null&&!Number.isFinite(min))||(max!=null&&!Number.isFinite(max))||
@@ -171,7 +204,7 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
       </>:[1,3,5,10].map(years=><button type="button" key={years} onClick={()=>recent(years)}>{years} {years===1?'год':years<5?'года':'лет'}</button>)}
       <button type="button" onClick={()=>{setFrom('');setTo('');range('','',false);}}>Весь период</button>
       <button type="button" onClick={()=>{setFrom('');setTo('');resetY();range('','');}}>Сбросить масштаб</button>
-      {future?.length?<>
+      {(future?.length||forecastComparison)?<>
         <label>Минимум Y<input type="number" step="any" value={minY} onChange={e=>setMinY(e.target.value)}/></label>
         <label>Максимум Y<input type="number" step="any" value={maxY} onChange={e=>setMaxY(e.target.value)}/></label>
         <button type="button" onClick={resetY}>Автомасштаб Y</button>
@@ -211,7 +244,7 @@ export function History({data,result,trend=false,modelName}:{data:Dataset;result
       series.push(line('Нижняя граница',lower,style),line('Верхняя граница',upper,style));
     }
     series.push(line(forecastName,[...beforeBoundary,data.values.at(-1)!,...future.map(row=>row.point)],
-      {lineStyle:{color:'#07a296',width:3},itemStyle:{color:'#07a296'},showSymbol:true,symbolSize:5,z:5}));
+      {...modelStyle(result!.model),showSymbol:true,symbolSize:5,z:5}));
   }
   const legend=['История',...(trend?['Линейный тренд']:[]),
     ...(result?[forecastName]:[]),...(mode==='band'?['Интервал']:mode==='lines'?['Нижняя граница','Верхняя граница']:[])];
@@ -224,9 +257,12 @@ export function History({data,result,trend=false,modelName}:{data:Dataset;result
     label="График истории и прогноза"/>;
 }
 
-export function ValidationChart({data,comparison,names}:{data:Dataset;comparison:Comparison;names:Record<string,string>}) {
-  const [mode,setMode]=useState('all');
+export function ValidationChart({data,comparison,names,focus}:{data:Dataset;comparison:Comparison;names:Record<string,string>;focus?:Model}) {
+  const [mode,setMode]=useState('best');
   const [selected,setSelected]=useState(comparison.winner);
+  const [chosen,setChosen]=useState<Model[]>([comparison.winner]);
+  const [singleTip,setSingleTip]=useState(false);
+  useEffect(()=>{if(focus){setSelected(focus);setChosen([focus]);setMode('selected');}},[focus]);
   const [step,setStep]=useState(1);
   const rolling=comparison.mode==='rolling';
   const scores=useMemo(()=>comparison.scores.filter(score=>score.validation),[comparison]);
@@ -236,15 +272,16 @@ export function ValidationChart({data,comparison,names}:{data:Dataset;comparison
   const plotted=(chosen:typeof scores, metric:'point'|'error'|'absolute')=>{
     const series=chosen.map(score=>line(names[score.id],
       data.dates.map(date=>byModel.get(names[score.id])?.get(date)?.[metric]??null),
-      {connectNulls:rolling,showSymbol:rolling,...(!rolling?{sampling:'minmax'}:{})}));
+      {...modelStyle(score.id),connectNulls:false,showSymbol:rolling,symbolSize:7,...(!rolling?{sampling:'minmax'}:{})}));
     if(metric==='point')series.unshift(line('Фактические значения',data.values,
       {sampling:'minmax',markLine:boundary(data.dates[comparison.split])}));
     return series;
   };
   const timeChart=(chosen:typeof scores, metric:'point'|'error'|'absolute',label:string)=>
-    <Chart key={mode+':'+chosen.map(score=>score.id).join(',')+':'+metric+':'+step}
+    <Chart key={metric}
       calendar={data.dates} labels={data.dates} label={label}
-      series={plotted(chosen,metric)} validation={byModel} units={data.units}/>;
+      series={plotted(chosen,metric)} validation={byModel} units={data.units} forecastComparison={metric==='point'}
+      tooltipModel={singleTip?names[selection.id]:undefined}/>;
   const errors=selection.validation!.map(r=>r.error);
   const min=errors.reduce((a,b)=>Math.min(a,b),Infinity);
   const max=errors.reduce((a,b)=>Math.max(a,b),-Infinity);
@@ -255,23 +292,25 @@ export function ValidationChart({data,comparison,names}:{data:Dataset;comparison
     <div className="fields">
       <label>Режим графика<select value={mode} onChange={e=>setMode(e.target.value)}>
         <option value="all">Все модели</option><option value="best">Лучшая модель и факт</option>
-        <option value="selected">Выбранная модель и факт</option><option value="separate">Отдельные графики</option>
+        <option value="selected">Выбранные модели и факт</option>
         <option value="errors">Графики ошибок</option>
       </select></label>
-      {(mode==='selected'||mode==='errors')&&<label>Модель на графике<select value={selection.id}
-        onChange={e=>setSelected(e.target.value as typeof selected)}>
+      {(mode==='selected'||mode==='errors'||singleTip)&&<label>Модель на графике<select value={selection.id}
+        onChange={e=>{const model=e.target.value as Model;setSelected(model);if(mode==='selected')setChosen([model]);}}>
         {scores.map(score=><option key={score.id} value={score.id}>{names[score.id]}</option>)}
+      </select></label>}
+      {mode!=='errors'&&<label>Подсказка<select value={singleTip?'single':'all'} onChange={e=>setSingleTip(e.target.value==='single')}>
+        <option value="all">Все видимые модели</option><option value="single">Только выбранная модель</option>
       </select></label>}
       {rolling&&<label>Шаг прогноза на графике<select value={step} onChange={e=>setStep(Number(e.target.value))}>
         {Array.from({length:comparison.horizon!},(_,i)=><option key={i} value={i+1}>{i+1}</option>)}
       </select></label>}
     </div>
     {rolling&&<p className="muted">Каждая точка прогноза или ошибки по времени построена на выбранный шаг из отдельной точки отсечения.</p>}
-    {mode==='separate'?<>
-      <p className="muted">Вертикальный масштаб каждого графика рассчитывается отдельно.</p>
-      {scores.map(score=><section key={score.id}><h3>{names[score.id]}</h3>
-        {timeChart([score],'point','Прогноз · '+names[score.id])}</section>)}
-    </>:mode==='errors'?<>
+    {mode==='selected'&&<div className="actions">{scores.map(score=><label key={score.id}>
+      <input type="checkbox" checked={chosen.includes(score.id)} onChange={e=>setChosen(e.target.checked?[...chosen,score.id]:chosen.filter(id=>id!==score.id))}/>
+      <span className="model-dot" style={{background:modelColors[score.id]}}/>{names[score.id]}</label>)}</div>}
+    {mode==='errors'?<>
       <h3>Ошибка по времени · факт − прогноз</h3>{timeChart([selection],'error','Ошибка по времени')}
       <h3>Абсолютная ошибка по времени</h3>{timeChart([selection],'absolute','Абсолютная ошибка по времени')}
       <h3>Распределение ошибок по всем прогнозам</h3>
@@ -280,8 +319,8 @@ export function ValidationChart({data,comparison,names}:{data:Dataset;comparison
         series={[{type:'bar',name:'Частота',data:bins}]}/>
       {rolling&&<><h3>MAE по прогнозным горизонтам</h3><Chart label="MAE по прогнозным горизонтам"
         labels={selection.horizon_mae!.map((_,i)=>i+1)}
-        series={scores.map(s=>line(names[s.id],s.horizon_mae!))} units={data.units}/></>}
-    </>:timeChart(mode==='all'?scores:mode==='best'?scores.filter(s=>s.id===comparison.winner):[selection],
+        series={scores.map(s=>line(names[s.id],s.horizon_mae!,modelStyle(s.id)))} units={data.units}/></>}
+    </>:timeChart(mode==='all'?scores:mode==='best'?scores.filter(s=>s.id===comparison.winner):scores.filter(s=>chosen.includes(s.id)),
       'point','Прогнозы на проверочном периоде')}
   </>;
 }

@@ -12,13 +12,20 @@ import { forecastHelp } from './modelHelp';
 export function Panel({title,extra,children,help}:{title?:string;extra?:ReactNode;children:ReactNode;help?:Help}) {
   return <section className="panel">{(title||extra)&&<div className="panel-head"><span className="metric-heading"><h2>{title}</h2><MetricHelp help={help}/></span>{extra}</div>}{children}</section>;
 }
-export function Table({headers,rows,limit=20,help,cellHelp}:{headers:string[];rows:(Cell|undefined)[][];limit?:number;
-  help?:Record<string,Help>;cellHelp?:(row:number,header:string)=>Help|undefined}) {
+export function Table({headers,rows,limit=20,help,cellHelp,onRow,rowStyle,marker}:{headers:string[];rows:(Cell|undefined)[][];limit?:number;
+  help?:Record<string,Help>;cellHelp?:(row:number,header:string)=>Help|undefined;
+  onRow?:(i:number)=>void;rowStyle?:(i:number)=>string;marker?:(i:number)=>string}) {
   const [page,setPage]=useState(0);
   const pages=Math.max(1,Math.ceil(rows.length/limit));
   const index=Math.min(page,pages-1);
   return <><div className="table-scroll"><table><thead><tr>{headers.map(h=><th key={h}>{h} <MetricHelp help={help?.[h]}/></th>)}</tr></thead>
-    <tbody>{rows.slice(index*limit,(index+1)*limit).map((cells,i)=><tr key={index*limit+i}>{cells.map((v,j)=><td key={j}>{fmt(v)} <MetricHelp help={cellHelp?.(index*limit+i,headers[j])}/></td>)}</tr>)}</tbody></table></div>
+    <tbody>{rows.slice(index*limit,(index+1)*limit).map((cells,i)=>{
+      const row=index*limit+i;
+      return <tr key={row} className={rowStyle?.(row)} onClick={e=>{if(!(e.target as HTMLElement).closest('button'))onRow?.(row);}}>
+        {cells.map((v,j)=><td key={j}>{j===0&&onRow?<button type="button" className="model-link" onClick={()=>onRow(row)}>
+          <span className="model-dot" style={{background:marker?.(row)}}/>{fmt(v)}</button>:fmt(v)}
+          {' '}<MetricHelp help={cellHelp?.(row,headers[j])}/></td>)}</tr>;
+    })}</tbody></table></div>
     {pages>1&&<div className="pagination"><span>{index*limit+1}–{Math.min((index+1)*limit,rows.length)} из {rows.length}</span>
     <button disabled={index===0} onClick={()=>setPage(index-1)}>Назад</button>
     <button disabled={index+1===pages} onClick={()=>setPage(index+1)}>Далее</button></div>}</>;

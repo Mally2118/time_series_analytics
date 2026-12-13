@@ -34,3 +34,12 @@ ul.notice{display:grid;padding-left:34px}
 .chart-block:fullscreen{background:#fff;padding:1rem;overflow:auto;display:flex;flex-direction:column}
 .chart-block:fullscreen .chart{flex:1;min-height:320px}
 .chart-controls input[type="number"]{display:block;width:7rem}
+.model-dot{display:inline-block;width:.65em;height:.65em;border-radius:50%;margin-inline-end:.4em}
+.chart-tooltip table{width:auto;margin-top:4px}
+.chart-tooltip td,.chart-tooltip th{padding:3px 6px;font-size:.73rem;white-space:normal}
+.chart-tooltip td:not(:first-child),.chart-tooltip th:not(:first-child){text-align:right}
+.model-winner{background:#edf5ff;font-weight:700}
+.model-row{cursor:pointer}
+.model-link{border:0;background:transparent;padding:0;min-height:auto;text-align:left;color:inherit;font-weight:inherit}
+.chart-tooltip{max-width:min(86vw,440px)}
+.chart-tooltip td{overflow-wrap:anywhere}

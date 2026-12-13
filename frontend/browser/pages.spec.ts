@@ -62,6 +62,12 @@ test('статический сайт: импорт Excel и TSV, прогноз
   await expect(page.getByRole('img',{name:'Гистограмма смоделированных прогнозных значений'})).toBeVisible({timeout:100_000});
   await page.getByRole('link',{name:'Сравнение моделей'}).click();
   await expect(page.getByText('Минимальная MAE',{exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'Прогнозирование'}).click();
+  await page.getByLabel('Модель',{exact:true}).selectOption('arima');
+  await page.getByRole('button',{name:'Построить прогноз'}).click();
+  await expect(page.getByRole('heading',{name:'Прогноз · ARIMA'})).toBeVisible({timeout:60_000});
+  await page.getByRole('link',{name:'Математические расчёты'}).click();
+  await expect(page.getByRole('heading',{name:'ADF на обучении'})).toBeVisible();
   await page.getByRole('link',{name:'Загрузка данных'}).click();
   await page.locator('input[type=file]').setInputFiles('../examples/annual.tsv');
   await page.getByRole('button',{name:'Подтвердить загрузку'}).click();
@@ -93,6 +99,7 @@ test('экстремальный прогноз, масштабы и сколь�
   const chart=page.getByRole('img',{name:'Прогнозы на проверочном периоде'});
   await expect(chart).toBeVisible({timeout:60_000});
   await expect(page.getByText('Сильная линейная экстраполяция.',{exact:false}).first()).toBeVisible();
+  await expect(page.getByLabel('Режим графика')).toHaveValue('best');
   await chart.scrollIntoViewIfNeeded();
   const all=await chart.screenshot();
   await page.getByLabel('Режим графика').selectOption('selected');
@@ -105,8 +112,8 @@ test('экстремальный прогноз, масштабы и сколь�
   const zoomed=await chart.screenshot();
   await chart.hover({position:{x:120,y:120}});
   const tooltip=block.locator('.chart-tooltip');
-  await expect(tooltip).toContainText('12,1235 % год к году');
-  await expect(tooltip).toContainText('относительная');
+  await expect(tooltip).toContainText('12,12 % год к году');
+  await expect(tooltip.getByRole('columnheader',{name:'Прогноз'})).toBeVisible();
   await block.getByLabel('Полная точность').check();
   await chart.hover({position:{x:130,y:120}});
   await expect(tooltip).toContainText('12.123456789');
@@ -124,14 +131,14 @@ test('экстремальный прогноз, масштабы и сколь�
   await block.getByRole('button',{name:'Сбросить масштаб'}).click();
   const validationPoint={position:{x:Math.floor(box.width*.9),y:120}};
   await chart.hover(validationPoint);
-  await expect(tooltip).toContainText('Фактические значения');
-  await chart.click({position:{x:20,y:15}});
-  await chart.hover(validationPoint);
-  await expect(tooltip).not.toContainText('Фактические значения');
+  await expect(tooltip).toContainText('Факт:');
   await expect(tooltip).toContainText('Холта');
-  await chart.click({position:{x:20,y:15}});
-  await page.getByLabel('Режим графика').selectOption('separate');
-  await expect(page.getByRole('img',{name:'Прогноз · Холта',exact:true})).toBeVisible();
+  await expect(tooltip.locator('tbody tr')).toHaveCount(1);
+  await expect(tooltip.locator('.model-dot')).toHaveCSS('background-color','rgb(186, 100, 29)');
+  await page.getByLabel('Режим графика').selectOption('all');
+  await page.getByLabel('Подсказка').selectOption('single');
+  await chart.hover(validationPoint);
+  await expect(tooltip.locator('tbody tr')).toHaveCount(1);
   await page.getByLabel('Режим графика').selectOption('errors');
   await expect(page.getByRole('img',{name:'Распределение ошибок'})).toBeVisible();
 

@@ -7,7 +7,7 @@ import 'katex/dist/katex.min.css';
 import './style.css';
 import { api, fmt, post } from './types';
 import type { Comparison, Config, Dataset, Model, Preview, Result, Settings } from './types';
-import { Chart, History, ValidationChart, line } from './charts';
+import { Chart, History, ValidationChart, line, modelColors } from './charts';
 import { Empty, ForecastTable, Metrics, Panel, SeriesMetrics, Table } from './components';
 import { Mathematics, Methodology } from './maths';
 import { MetricHelp } from './MetricHelp';
@@ -32,7 +32,8 @@ const indicators=['Абсолютное значение','Индекс','Тем
   'Денежный показатель','Количественный показатель','Другой'];
 const validationParams=(settings:Settings)=>{
   const validationMode=settings.validationMode??'holdout';
-  return {validationMode,validationHorizon:validationMode==='rolling'?settings.validationHorizon??1:1};
+  return {validationMode,validationHorizon:settings.validationHorizon??null,
+    trainingPreset:settings.trainingPreset??'all',trainingFrom:settings.trainingFrom??'',trainingTo:settings.trainingTo??''};
 };
 const forecastParams=(s:Settings)=>({
   horizon:s.horizon,confidence:s.confidence,model:s.model,seed:s.seed,...validationParams(s),
@@ -49,6 +50,7 @@ function App(){
   const [value,setValue]=useState('');
   const [frequency,setFrequency]=useState('');
   const [comparison,setComparison]=useState<Comparison|null>(null);
+  const [focus,setFocus]=useState<Model>();
   const [result,setResult]=useState<Result|null>(null);
   const [audit,setAudit]=useState<Result|null>(null);
   const [settings,setSettings]=useState<Settings>({horizon:1,confidence:.95,model:'auto',seed:42});
@@ -71,27 +73,33 @@ function App(){
     setEndDate('');
     if(page!=='forecast'||!data||busy||!Number.isInteger(settings.horizon)||settings.horizon<1)return;
     let active=true;
-    const timer=setTimeout(()=>void api<{date:string}>('/forecast-end?horizon='+settings.horizon)
+    const query=new URLSearchParams({horizon:String(settings.horizon),trainingPreset:settings.trainingPreset??'all',
+      trainingFrom:settings.trainingFrom??'',trainingTo:settings.trainingTo??''});
+    const timer=setTimeout(()=>void api<{date:string}>('/forecast-end?'+query)
       .then(value=>{if(active)setEndDate(value.date);}).catch(()=>{}),250);
     return ()=>{active=false;clearTimeout(timer);};
-  },[page,data,busy,settings.horizon]);
+  },[page,data,busy,settings.horizon,settings.trainingPreset,settings.trainingFrom,settings.trainingTo]);
   const picker=useRef<HTMLInputElement>(null);
 
   useEffect(()=>{
     if(browserMode){
       loadState().then(saved=>{
         if(saved){
-          const {data,settings}=saved;
-          const comparison=saved.comparison?.mode&&(saved.comparison.origins?.length??0)<=6?saved.comparison:null;
-          const result=saved.result?.comparison.mode&&(saved.result.comparison.origins?.length??0)<=6?saved.result:null;
-          const audit=saved.audit?.comparison.mode&&(saved.audit.comparison.origins?.length??0)<=6?saved.audit:null;
+          const {data}=saved;
+          const settings={...saved.settings,model:String(saved.settings.model)==='damped_winters'?'auto' as const:saved.settings.model};
+          const comparison=saved.comparison?.key?saved.comparison:null;
+          const result=saved.result?.comparison.key?saved.result:null;
+          const audit=saved.audit?.comparison.key?saved.audit:null;
           restoreClient(data,comparison,result,audit);
           setData(data);setComparison(comparison);setResult(result);setAudit(audit);setSettings(settings);
           setHorizonPreset(settings.horizon===Math.max(1,Math.floor(data.stats.count/5))?'default':'custom');
           if(result)setApplied({horizon:result.horizon,confidence:result.confidence,model:result.choice??result.model,seed:result.seed,
             residualWindow:result.details.residual_sample?.source,
             residualFrom:result.details.residual_sample?.requestedStart,residualTo:result.details.residual_sample?.requestedEnd,
-            validationMode:result.comparison.mode,validationHorizon:result.comparison.mode==='rolling'?result.comparison.horizon:1});
+            validationMode:result.comparison.mode,validationHorizon:result.comparison.key?.[1],
+            trainingPreset:result.comparison.training?.preset,
+            trainingFrom:result.comparison.training?.preset==='custom'?result.comparison.training.start:undefined,
+            trainingTo:result.comparison.training?.preset==='custom'?result.comparison.training.end:undefined});
         }
       }).catch(e=>setError(String(e))).finally(()=>setReady(true));
     }
@@ -123,7 +131,8 @@ function App(){
     setData(next);setComparison(null);setResult(null);setAudit(null);setApplied(null);
     setHorizonPreset('default');
     setSettings({horizon:Math.min(config?.maxHorizon??2000,Math.max(1,Math.floor(next.stats.count/5))),
-      confidence:.95,model:'auto',seed:42,validationMode:'holdout',validationHorizon:1});
+      confidence:.95,model:'auto',seed:42,validationMode:'holdout',validationHorizon:null});
+    setFocus(undefined);
   };
   const demo=(key:string)=>run('Загрузка демонстрационных данных…',async()=>{
     accept(await api<Dataset>('/demo/'+key,post()));go('overview');
@@ -164,37 +173,52 @@ function App(){
     void run('Расчёт состояний и прогнозного интервала…',async()=>{
       const next=await api<Result>('/forecast',post({model,horizon:result!.horizon,confidence:result!.confidence,seed:result!.seed,
         residualWindow:applied?.residualWindow,residualFrom:applied?.residualFrom,residualTo:applied?.residualTo,
-        validationMode:result!.comparison.mode,validationHorizon:result!.comparison.mode==='rolling'?result!.comparison.horizon:1}));
+        ...(applied?validationParams(applied):{}),validationMode:result!.comparison.mode,validationHorizon:result!.comparison.key?.[1]}));
       setAudit(next);
     });
   };
   const demoButtons = config?.demos.map((item,i)=>{
-    const Icon=[TrendingUp,CalendarDays,Activity][i];
+    const Icon=[TrendingUp,CalendarDays,Activity][i%3];
     return <button className="demo-button" key={item.id} disabled={!!busy} onClick={()=>void demo(item.id)}>
       <span className="demo-icon"><Icon size={20}/></span><span>{item.name}</span>
     </button>;
   });
-  const seriesExplanations=data?seriesHelp(data):{};
   const forecastExplanations=result?forecastHelp(result,Math.min(forecastStep,result.forecast.length-1)):{};
   const residualExplanations=result?residualHelp(result):null;
   const resultScore=result?.comparison.scores.find(s=>s.id===result.model);
+  const ranked=(comparison?.scores??[]).filter(s=>!s.excluded).sort((a,b)=>a.mae!-b.mae!);
+  const scoped=(comp?:Comparison|null)=>({...data!,...comp?.analysis});
   const sampleExplanations=data?sampleHelp(data,comparison?.split,result?.horizon):null;
   const settingsExplanations=intervalSettings(settings.confidence,settings.seed);
-  const keys={'MAE':'mae','RMSE':'rmse','MSE':'mse','MAPE, %':'mape','Δ MAE к наивной, %':'delta'} as const;
+  const keys={'MAE':'mae','RMSE':'rmse','MAPE, %':'mape','Преимущество к наивной':'skill'} as const;
   const comparisonMetric=(label:string,i?:number)=>{
     const key=keys[label as keyof typeof keys];
-    if(key)return scoreHelp(key,i==null?undefined:comparison?.scores[i],comparison?.scores.find(s=>s.id==='naive'));
+    if(key)return scoreHelp(key,i==null?undefined:ranked[i],comparison?.scores.find(s=>s.id==='naive'));
   };
   const validationFields=<>
     <label><span>Режим валидации <MetricHelp help={validationHelp(comparison)}/></span>
       <select aria-label="Режим валидации" value={settings.validationMode??'holdout'}
-        onChange={e=>setSettings({...settings,validationMode:e.target.value as Settings['validationMode']})}>
+        onChange={e=>{const validationMode=e.target.value as Settings['validationMode'];setSettings({...settings,validationMode,
+          validationHorizon:validationMode==='rolling'&&data?.stats.period===12&&data.stats.count>=32?12:null});}}>
         <option value="holdout">Обычная проверка 80/20</option><option value="rolling">Скользящая проверка</option>
       </select>
     </label>
-    {settings.validationMode==='rolling'&&<label>Горизонт валидации, периодов<input type="number" min={1}
-      max={config?.maxHorizon} required value={Number.isNaN(settings.validationHorizon)?'':settings.validationHorizon??1}
-      onChange={e=>setSettings({...settings,validationHorizon:e.target.valueAsNumber})}/></label>}
+    <label>Горизонт проверки<select value={settings.validationHorizon==null?'default':[1,3,6,12,24].includes(settings.validationHorizon)?String(settings.validationHorizon):'custom'}
+      onChange={e=>setSettings({...settings,validationHorizon:e.target.value==='default'?null:e.target.value==='custom'?2:Number(e.target.value)})}>
+      <option value="default">{settings.validationMode==='rolling'?'1 период':'Весь проверочный отрезок'}</option>
+      {[1,3,6,12,24].map(h=><option key={h} value={h}>{h}{h===12&&data?.stats.period===12?' · рекомендуется для месячного ряда':''}</option>)}
+      <option value="custom">Пользовательский</option></select></label>
+    <label>Горизонт валидации, периодов<input type="number" min={1} max={config?.maxHorizon}
+      value={settings.validationHorizon??''} onChange={e=>setSettings({...settings,validationHorizon:e.target.value===''?null:e.target.valueAsNumber})}/></label>
+    <label>История обучения<select value={settings.trainingPreset??'all'} onChange={e=>setSettings({...settings,trainingPreset:e.target.value})}>
+      <option value="all">Весь доступный ряд</option>
+      {[3,5,10].map(years=><option key={years} value={years}>Последние {years} лет</option>)}
+      <option value="custom">Пользовательский диапазон</option></select></label>
+    {settings.trainingPreset==='custom'&&<>
+      <label>Начало истории<input type="date" required value={settings.trainingFrom??''} onChange={e=>setSettings({...settings,trainingFrom:e.target.value})}/></label>
+      <label>Конец истории<input type="date" required value={settings.trainingTo??''} onChange={e=>setSettings({...settings,trainingTo:e.target.value})}/></label>
+    </>}
+    <p className="muted small">Недавняя история учитывает смену режима ценой меньшей выборки. При общем конце истории проверочные даты сохраняются.</p>
   </>;
   let content:ReactNode;
   if(page==='overview'){
@@ -207,9 +231,9 @@ function App(){
       {result&&config&&<Metrics help={{...forecastExplanations,'MAE на проверке':scoreHelp('mae',resultScore),...(sampleExplanations?{'Горизонт':sampleExplanations.horizon}:{})}} items={[[ 'Модель',config.models[result.model]],['MAE на проверке',result.mae],
         ['Горизонт',result.horizon],['Уровень интервала',Math.round(result.confidence*100)+'%']]}/>}
       <Panel title="Динамика временного ряда">
-        {data?<History data={data} result={result} modelName={result&&config?config.models[result.model]:undefined}/>:<Empty go={()=>go('upload')}/>}
+        {data?<History data={scoped(result?.comparison)} result={result} modelName={result&&config?config.models[result.model]:undefined}/>:<Empty go={()=>go('upload')}/>}
       </Panel>
-      <Panel title="Демонстрационные данные" extra={<span className="muted small">Синтетические наборы</span>}>
+      <Panel title="Демонстрационные данные">
         <div className="demos">{demoButtons}</div>
       </Panel>
     </>;
@@ -255,40 +279,42 @@ function App(){
           <button className="primary" disabled={!!busy||!!preview.issue||date===value}>Подтвердить загрузку</button>
         </form>
       </Panel>}
-      <Panel title="Демонстрационные данные" extra={<span className="muted small">Синтетические наборы</span>}><div className="demos">{demoButtons}</div></Panel>
+      <Panel title="Демонстрационные данные"><div className="demos">{demoButtons}</div></Panel>
     </>;
   }else if(page==='method'){
     content=<Methodology/>;
   }else if(!data||!config){
     content=<Panel><Empty go={()=>go('upload')}/></Panel>;
   }else if(page==='analysis'){
-    const s=data.stats;
-    content=<><SeriesMetrics data={data}/><button className="primary" onClick={()=>go('forecast')}>Перейти к автоматическому прогнозу</button>
+    const active=scoped(comparison??result?.comparison);
+    const seriesExplanations=seriesHelp(active);
+    const s=active.stats;
+    content=<><SeriesMetrics data={active}/><button className="primary" onClick={()=>go('forecast')}>Перейти к автоматическому прогнозу</button>
       <Panel title="Описательная статистика"><Metrics help={{...seriesExplanations,'Календарная сетка':seriesExplanations['Частота']}} items={[[ 'Среднее',s.mean],['Медиана',s.median],['Минимум',s.min],
         ['Максимум',s.max],['Стандартное отклонение',s.std],['Выборочная дисперсия',s.variance],
         ['Абсолютное изменение',s.change],['Относительное изменение',s.relative==null?null:fmt(s.relative)+'%'],
         ['Возможный сезонный цикл',s.period],['Календарная сетка',s.freq]]}/>
         <p className="muted">Календарный цикл задаёт возможную длину сезона. Его наличие в данных оценивают по графикам и качеству прогноза.</p>
       </Panel>
-      <Panel title="Исходный ряд и линейный тренд" extra={<span className="muted small">{fmt(data.slope)} за период <MetricHelp help={seriesExplanations['Наклон']}/></span>}><History data={data} trend/>
-        {data.diagnostics&&<>
-          <p>МНК: ŷ(t) = {fmt(data.diagnostics.intercept)} <MetricHelp help={seriesExplanations['Свободный член']}/> + ({fmt(data.slope)}) <MetricHelp help={seriesExplanations['Наклон']}/> × t, где первый период имеет t = 0.</p>
-          <p>R² <MetricHelp help={seriesExplanations['R²']}/> = {fmt(data.diagnostics.r2)}. Это доля разброса ряда, объяснённая линейным трендом. Для постоянного ряда показатель не определён.</p>
-          <p>Сила сезонности <MetricHelp help={seriesExplanations['Сила сезонности']}/>: {fmt(data.diagnostics.seasonal_strength)}. Значения ближе к 1 означают более выраженную сезонную составляющую.</p>
-          <p>Потенциальные выбросы <MetricHelp help={seriesExplanations['Потенциальные выбросы']}/> после удаления линейного тренда: {data.diagnostics.outliers.length?data.diagnostics.outliers.slice(0,12).join(', ')+' (всего '+data.diagnostics.outliers.length+')':'не отмечены'}. Исходные значения сохранены.</p>
+      <Panel title="Исходный ряд и линейный тренд" extra={<span className="muted small">{fmt(active.slope)} за период <MetricHelp help={seriesExplanations['Наклон']}/></span>}><History data={active} trend/>
+        {active.diagnostics&&<>
+          <p>МНК: ŷ(t) = {fmt(active.diagnostics.intercept)} <MetricHelp help={seriesExplanations['Свободный член']}/> + ({fmt(active.slope)}) <MetricHelp help={seriesExplanations['Наклон']}/> × t, где первый период имеет t = 0.</p>
+          <p>R² <MetricHelp help={seriesExplanations['R²']}/> = {fmt(active.diagnostics.r2)}. Это доля разброса ряда, объяснённая линейным трендом. Для постоянного ряда показатель не определён.</p>
+          <p>Сила сезонности <MetricHelp help={seriesExplanations['Сила сезонности']}/>: {fmt(active.diagnostics.seasonal_strength)}. Значения ближе к 1 означают более выраженную сезонную составляющую.</p>
+          <p>Потенциальные выбросы <MetricHelp help={seriesExplanations['Потенциальные выбросы']}/> после удаления линейного тренда: {active.diagnostics.outliers.length?active.diagnostics.outliers.slice(0,12).join(', ')+' (всего '+active.diagnostics.outliers.length+')':'не отмечены'}. Исходные значения сохранены.</p>
         </>}
         {s.count<20&&<p>История короткая. Оценки тренда, качества прогноза и свойств ошибок могут быть нестабильными.</p>}
       </Panel>
-      {data.decomposition?<Panel title="Аддитивная декомпозиция">
+      {active.decomposition?<Panel title="Аддитивная декомпозиция">
         {([['trend','Тренд'],['seasonal','Сезонная составляющая'],['resid','Остатки']] as const).map(([key,title])=>
-          <div key={key}><h3>{title} <MetricHelp help={seriesExplanations[title]}/></h3><Chart labels={data.dates} series={[line(title,data.decomposition![key])]} label={title}/></div>)}
+          <div key={key}><h3>{title} <MetricHelp help={seriesExplanations[title]}/></h3><Chart labels={active.dates} series={[line(title,active.decomposition![key])]} label={title}/></div>)}
       </Panel>:<Panel title="Аддитивная декомпозиция"><p className="muted">Требуются заданный сезонный период и минимум два полных цикла.</p></Panel>}
-      <Panel title="Автокорреляционная функция" help={seriesExplanations['Автокорреляционная функция']}>{data.acf?<Chart label="Автокорреляции по лагам" labels={data.acf.map((_,i)=>i)}
-        series={[{name:'ACF',type:'bar',data:data.acf}]} zoom={false}/>:<p>Для постоянного ряда автокорреляция не определена.</p>}</Panel>
+      <Panel title="Автокорреляционная функция" help={seriesExplanations['Автокорреляционная функция']}>{active.acf?<Chart label="Автокорреляции по лагам" labels={active.acf.map((_,i)=>i)}
+        series={[{name:'ACF',type:'bar',data:active.acf}]} zoom={false}/>:<p>Для постоянного ряда автокорреляция не определена.</p>}</Panel>
       {result&&<details><summary>Расширенная диагностика</summary><Panel title={'Диагностика остатков · '+config.models[result.model]}>
         {result.details.diagnostics?<><p>Льюнг — Бокс: Q <MetricHelp help={residualExplanations?.q}/> = {fmt(result.details.diagnostics.q)}, лагов <MetricHelp help={residualExplanations?.lag}/> {result.details.diagnostics.lag}, p <MetricHelp help={residualExplanations?.p}/> ≈ {fmt(result.details.diagnostics.p)}. {result.details.diagnostics.p<.05?'Есть признаки зависимости остатков.':'На уровне 5% тест не выявил существенной зависимости.'} p-значение ориентировочное, без поправки на оценивание параметров.</p>
           <h3>ACF остатков <MetricHelp help={residualExplanations?.acf}/></h3>
-          <Chart label="ACF остатков" labels={result.details.diagnostics.acf.map((_,i)=>i)} series={[{type:'bar',name:'ACF',data:result.details.diagnostics.acf}]} zoom={false}/></>:
+          <Chart label="ACF остатков" labels={result.details.diagnostics.acf.map((_,i)=>i)} series={[{type:'bar',name:'ACF',active:result.details.diagnostics.acf}]} zoom={false}/></>:
           <p>Для диагностики нужны минимум 15 непостоянных остатков.</p>}
       </Panel></details>}
     </>;
@@ -332,7 +358,11 @@ function App(){
         <p className="muted">Валидация оценивает историческое качество. Будущая точность может отличаться.</p>
         {!!(result.warnings?.length||result.comparison.warnings?.length)&&<ul className="notice">
           {[...(result.warnings??[]),...(result.comparison.warnings??[])].map(w=><li key={w}>{w}</li>)}</ul>}
-        <History data={data} result={result} modelName={config.models[result.model]}/>
+        {result.comparison.training&&<p>История · {result.comparison.training.start} — {result.comparison.training.end} · {result.comparison.training.count} наблюдений · исключено {result.comparison.training.excluded}.</p>}
+        <Metrics items={[[ 'RMSE',resultScore?.rmse],['MAPE, %',resultScore?.mape],['Преимущество к наивной',resultScore?.skill]]}
+          help={{RMSE:scoreHelp('rmse',resultScore),'MAPE, %':scoreHelp('mape',resultScore),
+            'Преимущество к наивной':scoreHelp('skill',resultScore,result.comparison.scores.find(s=>s.id==='naive'))}}/>
+        <History data={scoped(result.comparison)} result={result} modelName={config.models[result.model]}/>
         <label>Будущий период <select value={forecastStep} onChange={e=>setForecastStep(Number(e.target.value))}>
           {result.forecast.map((row,i)=><option key={row.date} value={i}>{row.date}</option>)}
         </select></label>
@@ -352,19 +382,24 @@ function App(){
   }else if(page==='compare'){
     content=<><Panel title="Сравнение применимых моделей"><form onSubmit={event=>{
       event.preventDefault();
-      void run('Сравнение моделей…',async()=>setComparison(await api<Comparison>('/compare',post(validationParams(settings)))));
+      void run('Сравнение моделей…',async()=>{setComparison(await api<Comparison>('/compare',post(validationParams(settings))));setFocus(undefined);});
     }}><details><summary>Дополнительные настройки</summary><div className="fields">{validationFields}</div></details>
       <button className="primary" disabled={!!busy}>Сравнить модели</button></form></Panel>
       {comparison&&<><Panel title="Проверочная выборка" extra={<span className="small muted">Отбор по MAE</span>}>
       <p>{comparison.mode==='rolling'?'Скользящая проверка':'Проверка 80/20'} <MetricHelp help={validationHelp(comparison)}/> ·
-        точек отсечения {comparison.origins?.length??1} · шагов на точку {comparison.horizon}. Лучший результат у модели «{config.models[comparison.winner]}».</p>
-      <p>Первое обучение · {data.stats.start} — {data.dates[comparison.split-1]}. Валидация оценивает историческое качество. Будущая точность может отличаться.</p>
+        отсечений {comparison.origins?.length??1} · шагов на точку {comparison.horizon} · прогнозов на модель {ranked[0]?.validation?.length}. Лучший результат у модели «{config.models[comparison.winner]}».</p>
+      <p>Первое обучение · {scoped(comparison).stats.start} — {scoped(comparison).dates[comparison.split-1]}.
+        Выбранная история до {comparison.training?.end} · наблюдений {comparison.training?.count} · исключено {comparison.training?.excluded}.
+        Валидация оценивает историческое качество.</p>
       {!!comparison.warnings?.length&&<ul className="notice">{comparison.warnings.map(w=><li key={w}>{w}</li>)}</ul>}
-      <Table headers={['Модель','MAE','RMSE','MSE','MAPE, %','Δ MAE к наивной, %','Результат']}
+      <Table headers={['Модель','MAE','RMSE','MAPE, %','Преимущество к наивной','Результат']}
         help={Object.fromEntries(Object.keys(keys).map(label=>[label,comparisonMetric(label)!]))}
         cellHelp={(i,label)=>comparisonMetric(label,i)}
-        rows={comparison.scores.map(s=>{const base=comparison.scores.find(r=>r.id==='naive')?.mae;
-          return [config.models[s.id],s.mae,s.rmse,s.mse,s.mape,base&&s.mae!=null?100*(s.mae/base-1):null,s.excluded??(s.id===comparison.winner?'Минимальная MAE':s.id==='naive'?'Базовая модель':'Рассчитано')];})}/>
+        onRow={i=>setFocus(ranked[i].id)} marker={i=>modelColors[ranked[i].id]}
+        rowStyle={i=>'model-row'+(ranked[i].id===comparison.winner?' model-winner':'')}
+        rows={ranked.map(s=>[config.models[s.id],s.mae,s.rmse,s.mape,s.skill,s.id===comparison.winner?'Минимальная MAE':s.id==='naive'?'Базовая модель':'Рассчитано'])}/>
+      {comparison.scores.some(s=>s.excluded)&&<details><summary>Неприменимые модели</summary>
+        <Table headers={['Модель','Причина']} rows={comparison.scores.filter(s=>s.excluded).map(s=>[config.models[s.id],s.excluded])}/></details>}
       <p className="muted">MAPE не определяется при нулевых фактических значениях.</p>
       {comparison.scores.some(s=>s.warnings?.length)&&<ul className="notice">
         {comparison.scores.flatMap(s=>(s.warnings??[]).map(w=><li key={s.id+w}>{config.models[s.id]} · {w}</li>))}</ul>}
@@ -383,11 +418,11 @@ function App(){
     </select></label>}><Chart label="Ошибки прогнозирования по моделям" zoom={false}
       labels={comparison.scores.filter(s=>!s.excluded).map(s=>config.models[s.id])}
       series={[{name:metric.toUpperCase(),type:'bar',
-        data:comparison.scores.filter(s=>!s.excluded).map(s=>s[metric]??null)}]}/></Panel></details>
+        data:ranked.map(s=>({value:s[metric]??null,itemStyle:{color:modelColors[s.id]}}))}]}/></Panel></details>
     <Panel title="Прогнозы на проверочном периоде"><p className="muted">Пунктирная линия отмечает начало проверочного периода.</p>
-      <ValidationChart key={comparison.mode+':'+comparison.horizon} data={data} comparison={comparison} names={config.models}/></Panel></>}</>;
+      <ValidationChart key={JSON.stringify(comparison.key)} data={scoped(comparison)} comparison={comparison} names={config.models} focus={focus}/></Panel></>}</>;
   }else{
-    content=audit?<Mathematics key={audit.id} result={audit} config={config} data={data} busy={!!busy} onModel={calculateModel}/>:
+    content=audit?<Mathematics key={audit.id} result={audit} config={config} data={scoped(audit.comparison)} busy={!!busy} onModel={calculateModel}/>:
       <Panel><Empty forecast go={()=>go('forecast')}/></Panel>;
   }
   const descriptor=pages.find(([id])=>id===page)!;

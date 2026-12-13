@@ -1,4 +1,4 @@
-export type Model = 'naive' | 'holt' | 'winters' | 'ses' | 'damped_holt' | 'damped_winters';
+export type Model = 'naive' | 'holt' | 'winters' | 'ses' | 'damped_holt' | 'arima';
 export type Cell = string | number | null;
 export type Row = Record<string, Cell>;
 export type Config = { frequencies: Record<string,string>; models: Record<Model,string>; maxHorizon:number; demos:{id:string;name:string}[] };
@@ -15,15 +15,20 @@ export type Dataset = {
 export type ForecastRow = {date:string;point:number;lower:number;upper:number};
 export type ValidationRow = {date:string;actual:number;point:number;error:number;absolute:number;square:number;origin?:string;step?:number};
 export type ValidationFit = Pick<Details,'params'|'initial'|'final'|'sse'|'optimization'> & {origin:string;train:number};
-export type Score = {id:Model;excluded?:string;mae?:number;mse?:number;rmse?:number;mape?:number|null;
+export type Score = {id:Model;excluded?:string;mae?:number;mse?:number;rmse?:number;mape?:number|null;skill?:number|null;
   absolute_sum?:number;square_sum?:number;relative_sum?:number|null;validation?:ValidationRow[];
   horizon_mae?:number[];fits?:ValidationFit[];warnings?:string[]};
 export type Comparison = { split:number; scores:Score[]; winner:Model; mode?:'holdout'|'rolling';
-  horizon?:number; origins?:string[]; warnings?:string[] };
-export type ValidationSettings = {validationMode?:'holdout'|'rolling'; validationHorizon?:number};
+  horizon?:number; origins?:string[]; warnings?:string[];key?:[string,number|null,number,number];
+  training?:{start:string;end:string;count:number;excluded:number;preset:string};analysis?:Partial<Dataset> };
+export type ValidationSettings = {validationMode?:'holdout'|'rolling'; validationHorizon?:number|null;
+  trainingPreset?:string;trainingFrom?:string;trainingTo?:string};
 export type Settings = ValidationSettings & {horizon:number; confidence:number; model:Model|'auto'; seed:number;
   residualWindow?:string;residualFrom?:string;residualTo?:string};
 export type Details = {
+  arima?:{order:number[];ar:number[];ma:number[];mean:number|null;aic:number;llf:number;k:number;scale:number;center:number;
+    adf:{d:number;p:number[];statistic:number[]}[];candidates:{p:number;q:number;aic:number|null}[]} | null;
+  standard_errors?:number[];
   params:Record<string,number>; initial:{level?:number;trend?:number;seasonal?:number[]};
   final:{last:number;level?:number;trend?:number;seasonal?:number[]};
   states:Row[]; sse:number; period:number|null; components:{step:number;base:number;trend:number;seasonal:number;factor?:number}[];
@@ -52,11 +57,13 @@ export async function api<T>(url:string, init?:RequestInit):Promise<T> {
 }
 export const post = (body?:unknown):RequestInit => body === undefined ? {method:'POST'} :
   {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+export const metricNumber = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
+export const chartNumber = new Intl.NumberFormat('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
 export const fmt = (n:Cell|undefined) => {
   if (n == null) return '—';
   if (typeof n === 'string') return n;
-  if (n !== 0 && (Math.abs(n) < 0.00001 || Math.abs(n) >= 1e10)) return n.toExponential(6);
-  return new Intl.NumberFormat('ru-RU',{maximumFractionDigits:6}).format(n);
+  if (n !== 0 && (Math.abs(n) < 0.005 || Math.abs(n) >= 1e10)) return n.toExponential(2);
+  return metricNumber.format(n);
 };
 
 import { browserApi, browserMode } from './client';

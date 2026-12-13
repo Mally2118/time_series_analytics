@@ -14,7 +14,7 @@ from . import data, engine
 def dispatch(path, p, source, uploaded, progress=None):
     if path == "/config":
         return {"frequencies": data.FREQUENCIES, "models": engine.NAMES, "maxHorizon": engine.MAX_HORIZON,
-                "demos": [{"id": key, "name": label} for key, (label, _) in data.DEMOS.items()]}
+                "demos": data.demo_catalog()}
     if path in ("/upload", "/preview", "/validate"):
         filename = p["filename"]
         excel = Path(filename).suffix.lower() in (".xlsx", ".xls")
@@ -38,10 +38,11 @@ def dispatch(path, p, source, uploaded, progress=None):
             if excel:
                 book.close()
     if path.startswith("/demo/"):
-        name, filename = data.DEMOS[path.split("/")[-1]]
+        key = path.split("/")[-1]
+        name, filename = data.DEMOS[key]
         frame = pd.read_csv(data.EXAMPLES / filename, sep="\t")
         series, offset, period = data.prepare(frame, "Date", "Value")
-        return dict(data.describe(series, offset, period), name=name + " · синтетические данные", valueName="Value")
+        return dict(data.describe(series, offset, period), name=name, valueName=name, units=data.DEMO_UNITS.get(key,""))
     if path == "/export":
         from base64 import b64encode
         rows = p["forecast"]
@@ -66,11 +67,9 @@ def dispatch(path, p, source, uploaded, progress=None):
     series = pd.Series(source["values"], index=pd.to_datetime(source["dates"], format="mixed"))
     offset, period = to_offset(stats["freq"]), stats["period"]
     if path == "/forecast-end":
-        return {"date": engine.forecast_end(series, offset, int(p["horizon"]))}
-    mode, validation_horizon = p.get("validationMode", "holdout"), p.get("validationHorizon", 1)
-    comp = p.get("comparison")
-    if not comp or comp.get("mode") != mode or (mode == "rolling" and comp["horizon"] != validation_horizon):
-        comp = engine.evaluate(series, period, mode, validation_horizon, progress)
+        i,j = engine.history_window(series,p)
+        return {"date": engine.forecast_end(series.iloc[i:j], offset, int(p["horizon"]))}
+    comp,series = engine.compare_window(series,offset,period,p,p.get("comparison"),progress)
     if path == "/compare":
         return comp
     horizon, confidence, seed = p["horizon"], p["confidence"], p["seed"]
@@ -82,6 +81,6 @@ def dispatch(path, p, source, uploaded, progress=None):
                                     (source.get("lowerBound"), source.get("upperBound")),
                                     p.get("residualWindow", "all"), p.get("residualFrom", ""), p.get("residualTo", ""))
     return dict(result, id=uuid4().hex, comparison=comp,
-                histograms=[engine.histogram(paths, h) for h in range(1, horizon + 1)],
-                trajectory=paths[:, 0].tolist())
+                histograms=[engine.histogram(paths, h) for h in range(1, horizon + 1)] if paths is not None else [],
+                trajectory=paths[:, 0].tolist() if paths is not None else None)
 

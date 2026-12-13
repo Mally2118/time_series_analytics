@@ -33,7 +33,7 @@ const damp = (formula:string)=>formula.replaceAll(f`b_{t-1}`,f`\phi b_{t-1}`).re
 const formulas:Record<Model,string[]> = {...undamped,
   ses:[f`\hat y_{t|t-1}=\ell_{t-1},\qquad \ell_t=\alpha y_t+(1-\alpha)\ell_{t-1},\qquad \hat y_{T+h|T}=\ell_T`],
   damped_holt:undamped.holt.map(damp),
-  damped_winters:undamped.winters.map(damp),
+  arima:[f`\Phi(B)(1-B)^d(y_t-\mu)=\Theta(B)\varepsilon_t`],
 };
 const scale = String.raw ` \operatorname{MAE}=\frac{\sum|e_i|}{k},\quad
   \operatorname{MSE}=\frac{\sum e_i^2}{k},\quad
@@ -47,7 +47,7 @@ export function ModelFormula({model}:{model:Model}) {
     <p>{model==='naive'?'y — фактическое наблюдение, t — шаг внутри истории, T — конец истории, h — шаг вперёд. На первом наблюдении одношаговая ошибка не определена.':
       'y — наблюдение, ŷ — прогноз, ℓ — сглаженный уровень, α — коэффициент сглаживания. t — шаг внутри ряда, T — конец истории, h — шаг вперёд.'}
     {(model!=='naive'&&model!=='ses')&&' b — тренд на шаг, β — вес изменения уровня в его обновлении.'}
-    {(model==='winters'||model==='damped_winters')&&' s — аддитивное сезонное состояние, γ — коэффициент его обновления, m — длина цикла.'}
+    {model==='winters'&&' s — аддитивное сезонное состояние, γ — коэффициент его обновления, m — длина цикла.'}
     {model.startsWith('damped')&&' φ — коэффициент затухания. Оптимизатор оценивает его в границах Statsmodels [0,8; 0,995]. Сумма весов тренда стремится к φ/(1−φ).'}</p>
     {model!=='naive'&&<>
       <Formula>{String.raw`\operatorname{SSE}=\sum_{t=1}^{N}(y_t-\hat y_{t\mid t-1})^2`}</Formula>
@@ -68,7 +68,8 @@ export function Methodology() {
     <Panel title="Метод Хольта–Уинтерса"><p>Аддитивная модель добавляет к уровню и тренду повторяющиеся сезонные сдвиги. Для обучения нужны минимум два полных цикла и запас наблюдений для оценки состояний.</p><ModelFormula model="winters"/></Panel>
     <Panel title="Простое экспоненциальное сглаживание"><ModelFormula model="ses"/></Panel>
     <Panel title="Метод Холта с затуханием"><ModelFormula model="damped_holt"/></Panel>
-    <Panel title="Метод Хольта–Уинтерса с затуханием"><ModelFormula model="damped_winters"/></Panel>
+    <Panel title="ARIMA"><Formula>{formulas.arima[0]}</Formula><p>p задаёт порядок авторегрессии, d — число разностей, q — порядок скользящего среднего.
+      Порядок разностей проверяется только на обучении. При фиксированном d сравнивается AIC кандидатов.</p></Panel>
     <Panel title="Оценка точности и выбор модели"><p>Первые ⌊0,8N⌋ наблюдений используются для обучения, остальные — для проверки многошагового прогноза из одной точки. Перемешивание нарушает порядок времени и позволяет использовать будущие значения при обучении. После сравнения по MAE модель обучается на всей истории.</p>
     <Formula>{scale}</Formula><p>Здесь k — размер проверки, e — разность факта и прогноза. MAE усредняет абсолютные отклонения, MSE — квадраты отклонений, RMSE возвращает ошибку к исходной шкале. MAPE измеряется в процентах и требует ненулевых фактических значений. Значения около нуля делают MAPE нестабильной.</p></Panel>
     <Panel title="Прогнозные интервалы и ограничения"><Formula>{residualFormula}</Formula><Formula>{quantileFormula}</Formula>
@@ -82,7 +83,49 @@ export function Methodology() {
   </div>;
 }
 
-export function Mathematics({result,config,data,busy,onModel}:{result:Result;config:Config;data:Dataset;busy:boolean;onModel:(m:Model)=>void}) {
+type MathProps={result:Result;config:Config;data:Dataset;busy:boolean;onModel:(m:Model)=>void};
+export function Mathematics(props:MathProps){
+  return props.result.details.arima?<ArimaMath {...props}/>:<SmoothingMath {...props}/>;
+}
+
+function ArimaMath({result,config,busy,onModel}:MathProps){
+  const [step,setStep]=useState(0);
+  const model=result.details.arima!;
+  const [p,d,q]=model.order;
+  const row=result.forecast[step];
+  const help=forecastHelp(result,step);
+  const ar=model.ar.map((value,i)=>f`-(${mathNumber(value)})B^{${i+1}}`).join('');
+  const ma=model.ma.map((value,i)=>f`+(${mathNumber(value)})B^{${i+1}}`).join('');
+  return <>
+    <Panel title={`ARIMA(${p}, ${d}, ${q})`} help={help['Модель']}>
+      <label>Модель<select aria-label="Модель" value={result.model} disabled={busy} onChange={e=>onModel(e.target.value as Model)}>
+        {result.comparison.scores.map(s=><option key={s.id} value={s.id} disabled={!!s.excluded}>{config.models[s.id]}</option>)}
+      </select></label>
+      <Formula>{formulas.arima[0]}</Formula>
+      <Formula>{f`(1${ar})(1-B)^{${d}}(y_t-${mathNumber(model.mean??0)})=(1${ma})\varepsilon_t`}</Formula>
+      <p>B — оператор лага. μ оценивается при d = 0. Для d &gt; 0 модель без дрейфа.
+        При оценке из ряда вычтено {fmt(model.center)} и результат поделён на {fmt(model.scale)}.</p>
+      <Formula>{f`\mathrm{AIC}=2k-2\ln L=2\cdot${model.k}-2(${mathNumber(model.llf)})=${mathNumber(model.aic)}`}</Formula>
+      <p>AIC рассчитан на масштабированном ряде при фиксированном d. Меньшее значение предпочтительно среди сошедшихся кандидатов с тем же d.</p>
+      <Table headers={['p','q','AIC']} rows={model.candidates.map(c=>[c.p,c.q,c.aic??'Исключён'])}/>
+      <h3>ADF на обучении</h3>
+      <p>Нулевая гипотеза ADF — единичный корень. Малое p даёт основания её отклонить. Разность добавляется, если обе проверки с лагами 0 и 3 дают p ≥ 0,05, а дисперсия следующей разности падает хотя бы на 10%. Проверка требует 20 значений после дифференцирования. На коротких рядах мощность ADF ограничена.</p>
+      <Table headers={['Разностей','ADF (0)','p (0)','ADF (3)','p (3)']} rows={model.adf.map(a=>[a.d,a.statistic[0],a.p[0],a.statistic[1],a.p[1]])}/>
+    </Panel>
+    <Panel title="Будущий прогноз">
+      <label>Прогнозный период<select value={step} onChange={e=>setStep(Number(e.target.value))}>
+        {result.forecast.map((r,i)=><option key={r.date} value={i}>{r.date}</option>)}
+      </select></label>
+      <Metrics help={help} items={[[ 'Точечный прогноз',row.point],['Нижняя граница',row.lower],['Верхняя граница',row.upper]]}/>
+      <p>Фильтр Калмана даёт условное среднее и стандартную ошибку прогноза. Границы рассчитаны по нормальному распределению ошибки при оценённых параметрах. У моделей сглаживания интервалы получены из бутстрэпа остатков.</p>
+    </Panel>
+    <Panel title="Одношаговая история"><p>SSE = {fmt(result.details.sse)}. Начальные шаги фильтра исключаются из расчёта остатков.</p>
+      <Table headers={['Дата','Факт','Прогноз','Остаток']} rows={result.details.states.map(r=>[r.date,r.actual,r.point,r.error])}/>
+    </Panel>
+  </>;
+}
+
+function SmoothingMath({result,config,data,busy,onModel}:MathProps) {
   const [step,setStep]=useState(1);
   const [history,setHistory]=useState(0);
   const [bins,setBins]=useState<Bin[]>([]);

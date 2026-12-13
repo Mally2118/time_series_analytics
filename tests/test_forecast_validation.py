@@ -6,6 +6,40 @@ from backend import data, engine
 from tests.reference_browser import cases
 
 
+def test_arima_budget_aic_and_prediction_interval():
+    values = np.random.default_rng(42).normal(size=48).cumsum()
+    dates = pd.date_range("2020", periods=len(values), freq="MS")
+    series = pd.Series(values, index=dates)
+    chosen = engine.fit("arima", values, 12)
+    metadata = chosen.specification
+    assert 1 <= len(metadata["candidates"]) <= 8
+    assert metadata["aic"] == pytest.approx(min(c["aic"] for c in metadata["candidates"] if c["aic"] is not None))
+    assert metadata["aic"] == pytest.approx(2*metadata["k"]-2*metadata["llf"])
+    comparison = engine.evaluate(series, 12, horizon=3)
+    result, paths = engine.forecast(series, dates.freq, 12, comparison, 5, .95, "arima")
+    assert paths is None
+    expected = chosen.model.get_forecast(5)
+    rows = result["forecast"]
+    assert [row["point"] for row in rows] == pytest.approx(expected.predicted_mean * chosen.scale + chosen.center)
+    assert np.asarray([[row["lower"],row["upper"]] for row in rows]) == pytest.approx(expected.conf_int() * chosen.scale + chosen.center)
+
+
+def test_training_window_preserves_targets_and_future_isolation():
+    dates = pd.date_range("2020", periods=60, freq="MS")
+    values = np.random.default_rng(100).normal(size=60).cumsum()
+    series = pd.Series(values,index=dates)
+    config = dict(validationMode="holdout", validationHorizon=6)
+    full, _ = engine.compare_window(series, dates.freq, 12, config)
+    focused, selected = engine.compare_window(series, dates.freq, 12, dict(config,trainingPreset="3"),full)
+    reference = next(s for s in full["scores"] if s["id"]=="arima")
+    narrow = next(s for s in focused["scores"] if s["id"]=="arima")
+    assert [r["date"] for r in reference["validation"]] == [r["date"] for r in narrow["validation"]]
+    changed = selected.copy()
+    changed.iloc[focused["split"]:] += 100
+    fitted = engine.fit("arima",changed.iloc[:focused["split"]].to_numpy(),12)
+    assert [r["point"] for r in narrow["validation"]] == pytest.approx(fitted.point(6))
+
+
 def test_naive_zero_and_nonzero_innovations():
     fitted = engine.fit("naive", np.array([3., 5., 8.]), None)
     innovations = np.array([[1., -1.], [2., 4.], [-5., 0.]])
