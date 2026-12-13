@@ -25,15 +25,17 @@ DEMOS = {
     "monthly": ("Месячный ряд с трендом и сезонностью", "monthly.tsv"),
     "stable": ("Стабильный ряд со случайными колебаниями", "stable.tsv"),
     "flat": ("Постоянный ряд", "flat.tsv"),
+    "hicp": ("Гармонизированный индекс цен Германии · Евростат", "hicp-de.tsv"),
     "inflation": ("Инфляция России · Банк России", "inflation.tsv"),
     "gdp": ("Реальный ВВП России · МВФ", "gdp.tsv"),
     "turn": ("Смена направления тренда", "turn.tsv"),
 }
-DEMO_UNITS = {"inflation": "% год к году", "gdp": "трлн рублей в постоянных ценах"}
+DEMO_UNITS = {"inflation": "% год к году", "gdp": "трлн рублей в постоянных ценах", "hicp": "2015 = 100"}
+DEMO_INDICATORS = {"hicp": "Базовый индекс цен", "inflation": "Темп роста или прироста", "gdp": "Денежный показатель"}
 
 
 def demo_catalog():
-    return [{"id": key, "name": label} for key,(label,_) in DEMOS.items() if key != "stable"]
+    return [{"id": key, "name": DEMOS[key][0]} for key in ("hicp","inflation","gdp","monthly","turn","flat")]
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 

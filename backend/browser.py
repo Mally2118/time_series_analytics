@@ -13,7 +13,7 @@ from . import data, engine
 
 def dispatch(path, p, source, uploaded, progress=None):
     if path == "/config":
-        return {"frequencies": data.FREQUENCIES, "models": engine.NAMES, "maxHorizon": engine.MAX_HORIZON,
+        return {"frequencies": data.FREQUENCIES, "models": engine.MODELS, "maxHorizon": engine.MAX_HORIZON,
                 "demos": data.demo_catalog()}
     if path in ("/upload", "/preview", "/validate"):
         filename = p["filename"]
@@ -42,7 +42,8 @@ def dispatch(path, p, source, uploaded, progress=None):
         name, filename = data.DEMOS[key]
         frame = pd.read_csv(data.EXAMPLES / filename, sep="\t")
         series, offset, period = data.prepare(frame, "Date", "Value")
-        return dict(data.describe(series, offset, period), name=name, valueName=name, units=data.DEMO_UNITS.get(key,""))
+        return dict(data.describe(series, offset, period), name=name, valueName=name, units=data.DEMO_UNITS.get(key,""),
+                    indicator=data.DEMO_INDICATORS.get(key,""))
     if path == "/export":
         from base64 import b64encode
         rows = p["forecast"]
@@ -69,7 +70,10 @@ def dispatch(path, p, source, uploaded, progress=None):
     if path == "/forecast-end":
         i,j = engine.history_window(series,p)
         return {"date": engine.forecast_end(series.iloc[i:j], offset, int(p["horizon"]))}
-    comp,series = engine.compare_window(series,offset,period,p,p.get("comparison"),progress)
+    if path == "/forecast" and p.get("model") not in (*engine.MODELS,"auto"):
+        raise ValueError("Выберите одну из четырёх моделей.")
+    comp,series = engine.compare_window(series,offset,period,p,p.get("comparison"),progress,
+                                       economics=dict(indicator=source.get("indicator","")))
     if path == "/compare":
         return comp
     horizon, confidence, seed = p["horizon"], p["confidence"], p["seed"]
@@ -81,6 +85,7 @@ def dispatch(path, p, source, uploaded, progress=None):
                                     (source.get("lowerBound"), source.get("upperBound")),
                                     p.get("residualWindow", "all"), p.get("residualFrom", ""), p.get("residualTo", ""))
     return dict(result, id=uuid4().hex, comparison=comp,
+                inflation=engine.derived_inflation(series,result["forecast"],source.get("indicator"),period),
                 histograms=[engine.histogram(paths, h) for h in range(1, horizon + 1)] if paths is not None else [],
                 trajectory=paths[:, 0].tolist() if paths is not None else None)
 

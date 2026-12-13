@@ -61,13 +61,14 @@ test('статический сайт: импорт Excel и TSV, прогноз
   await page.reload();
   await expect(page.getByRole('img',{name:'Гистограмма смоделированных прогнозных значений'})).toBeVisible({timeout:100_000});
   await page.getByRole('link',{name:'Сравнение моделей'}).click();
+  await page.getByRole('button',{name:'Сравнить модели'}).click();
   await expect(page.getByText('Минимальная MAE',{exact:true})).toBeVisible();
   await page.getByRole('link',{name:'Прогнозирование'}).click();
   await page.getByLabel('Модель',{exact:true}).selectOption('arima');
   await page.getByRole('button',{name:'Построить прогноз'}).click();
-  await expect(page.getByRole('heading',{name:'Прогноз · ARIMA'})).toBeVisible({timeout:60_000});
+  await expect(page.getByRole('heading',{name:'Прогноз · Адаптивная ARIMA/SARIMA'})).toBeVisible({timeout:60_000});
   await page.getByRole('link',{name:'Математические расчёты'}).click();
-  await expect(page.getByRole('heading',{name:'ADF на обучении'})).toBeVisible();
+  await expect(page.getByText(/ADF ·/)).toBeVisible();
   await page.getByRole('link',{name:'Загрузка данных'}).click();
   await page.locator('input[type=file]').setInputFiles('../examples/annual.tsv');
   await page.getByRole('button',{name:'Подтвердить загрузку'}).click();
@@ -90,7 +91,7 @@ test('экстремальный прогноз, масштабы и сколь�
   await page.locator('input[type=file]').setInputFiles({
     name:'turn.tsv',mimeType:'text/tab-separated-values',buffer:Buffer.from(['Date\tValue',...observations].join('\n')),
   });
-  await page.getByLabel('Тип показателя').selectOption('Темп прироста',{timeout:150_000});
+  await page.getByLabel('Тип показателя').selectOption('Темп роста или прироста',{timeout:150_000});
   await page.getByLabel('Единицы измерения').fill('% год к году');
   await page.getByRole('button',{name:'Подтвердить загрузку'}).click();
   await expect(page.getByRole('heading',{name:'Описательная статистика'})).toBeVisible();
@@ -98,12 +99,11 @@ test('экстремальный прогноз, масштабы и сколь�
   await page.getByRole('button',{name:'Сравнить модели'}).click();
   const chart=page.getByRole('img',{name:'Прогнозы на проверочном периоде'});
   await expect(chart).toBeVisible({timeout:60_000});
-  await expect(page.getByText('Сильная линейная экстраполяция.',{exact:false}).first()).toBeVisible();
   await expect(page.getByLabel('Режим графика')).toHaveValue('best');
   await chart.scrollIntoViewIfNeeded();
   const all=await chart.screenshot();
   await page.getByLabel('Режим графика').selectOption('selected');
-  await page.getByLabel('Модель на графике').selectOption('holt');
+  await page.getByLabel('Модель на графике').selectOption('damped_holt');
   await expect(chart).toBeVisible();
   expect(await chart.screenshot()).not.toEqual(all);
   const block=chart.locator('..');
@@ -134,7 +134,7 @@ test('экстремальный прогноз, масштабы и сколь�
   await expect(tooltip).toContainText('Факт:');
   await expect(tooltip).toContainText('Холта');
   await expect(tooltip.locator('tbody tr')).toHaveCount(1);
-  await expect(tooltip.locator('.model-dot')).toHaveCSS('background-color','rgb(186, 100, 29)');
+  await expect(tooltip).toContainText('Построен');
   await page.getByLabel('Режим графика').selectOption('all');
   await page.getByLabel('Подсказка').selectOption('single');
   await chart.hover(validationPoint);
@@ -161,29 +161,26 @@ test('экстремальный прогноз, масштабы и сколь�
   await expect(page.getByRole('heading',{name:'Прогноз · Холта с затуханием'})).toBeVisible({timeout:60_000});
   await page.getByRole('link',{name:'Математические расчёты'}).click();
   await page.getByRole('button',{name:/Коэффициент затухания φ/}).click();
-  await expect(page.getByRole('dialog')).toContainText('0.995');
+  await expect(page.getByRole('dialog').locator('.katex').first()).toBeVisible();
   expect(errors).toEqual([]);
 });
 
-test('последовательная проверка, DA и совместный интервал ансамбля',async({page})=>{
+test('четыре модели, последовательная проверка и производный прогноз инфляции',async({page})=>{
   await page.goto('./');
-  await page.getByRole('button',{name:'Месячный ряд с трендом и сезонностью'}).click({timeout:150_000});
+  await page.getByRole('button',{name:'Гармонизированный индекс цен Германии · Евростат'}).click({timeout:150_000});
   await page.getByRole('link',{name:'Сравнение моделей'}).click();
-  await page.getByText('Дополнительные настройки',{exact:true}).click();
-  await page.getByLabel('Режим валидации').selectOption('walk');
-  await page.getByLabel('Горизонт валидации, периодов').fill('3');
-  await page.getByLabel('Обучающее окно').selectOption('24');
-  await page.getByLabel('Проверить ансамбль').check();
   await page.getByRole('button',{name:'Сравнить модели'}).click();
   await expect(page.getByRole('columnheader',{name:/DA, %/})).toBeVisible({timeout:120_000});
   await expect(page.getByText(/Последовательная проверка\. Между отсечениями/)).toBeVisible();
-  await page.getByText('Ансамбль',{exact:true}).click();
-  await expect(page.getByText(/MAE ансамбля/)).toBeVisible();
+  await expect(page.getByText(/отсечений 72 · шагов на точку 1/)).toBeVisible();
   await page.getByRole('link',{name:'Прогнозирование'}).click();
+  await expect(page.getByLabel('Модель',{exact:true}).locator('option')).toHaveCount(5);
   await page.getByLabel('Горизонт, периодов',{exact:true}).fill('3');
-  await page.getByLabel('Модель',{exact:true}).selectOption('ensemble');
+  await page.getByLabel('Модель',{exact:true}).selectOption('arima');
   await page.getByRole('button',{name:'Построить прогноз'}).click();
-  await expect(page.getByRole('heading',{name:'Прогноз · Ансамбль'})).toBeVisible({timeout:120_000});
+  await expect(page.getByRole('heading',{name:'Прогноз · Адаптивная ARIMA/SARIMA'})).toBeVisible({timeout:120_000});
+  await page.getByText('Производный годовой темп инфляции',{exact:true}).click();
+  await expect(page.getByRole('columnheader',{name:'Индекс год назад'})).toBeVisible();
   await page.getByRole('link',{name:'Математические расчёты'}).click();
-  await expect(page.getByRole('heading',{name:'Веса и прогноз ансамбля'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Адаптивная ARIMA/SARIMA'})).toBeVisible();
 });

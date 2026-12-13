@@ -6,7 +6,7 @@ import type { Cell, Comparison, Dataset, Result, Score } from './types';
 const f=String.raw;
 const names={naive:'Наивная модель',holt:'Метод Холта',winters:'Метод Хольта–Уинтерса',
   ses:'Простое экспоненциальное сглаживание',damped_holt:'Метод Холта с затуханием',
-  arima:'ARIMA',ensemble:'Ансамбль'};
+  arima:'Адаптивная ARIMA/SARIMA',ensemble:'Ансамбль'};
 const testSource='Модель обучается на наблюдениях до соответствующей точки отсечения включительно.';
 const fittedSource='Результат обучения указанной модели на всём подтверждённом ряде.';
 const bootstrap='Одношаговый остаток — наблюдение минус прогноз модели. Из остатков вычитается среднее, затем ошибки выбираются с возвращением. Каждая траектория добавляет ошибку к прогнозу и обновляет состояния (у наивной модели ошибки накапливаются). Границы — квантили значений траекторий на выбранном шаге.';
@@ -52,7 +52,7 @@ export function validationHelp(comp:Comparison|null):Help{
   const k=comp?.origins?.length, h=comp?.horizon;
   const best=comp?.scores.find(s=>s.id===comp.winner);
   return make('Хронологическая проверка',
-    'В режиме 80/20 используется одна точка после первых ⌊0,8N⌋ наблюдений. Скользящая проверка берёт до шести отсечений. Адаптивная проверка получает факты по одному и переоценивает параметры через 12 наблюдений. Внутренний подбор окна заканчивается до внешней проверки.',
+    'Последовательная проверка строит прогноз из первых ⌊0,8N⌋ наблюдений и после каждой отсечки получает новый факт. Многошаговая проверка 80/20 строит одну траекторию. Скользящая проверка берёт до шести отсечений. Подбор окна заканчивается до внешней проверки.',
     f`e_{j,h}=y_{T_j+h}-\hat y_{T_j+h|T_j},\qquad \mathrm{MAE}=\frac{\sum_{j=1}^K\sum_{h=1}^H |e_{j,h}|}{KH}`,
     best?.mae,[['K','Точек отсечения',k],['H','Горизонт проверки',h],['Σ|e|','Сумма по лучшей модели',best?.absolute_sum]],
     {substitution:k&&h&&best?f`\frac{${n(best.absolute_sum)}}{${k}\cdot${h}}=${n(best.mae)}`:undefined,
@@ -62,6 +62,34 @@ export function validationHelp(comp:Comparison|null):Help{
 
 export function forecastHelp(r:Result,i=0):Record<string,Help>{
   const row=r.forecast[i],d=r.details,c=d.components[i],h=i+1,m=d.period??0;
+  if(d.econometric&&d.arima){
+    const setup=d.econometric;
+    const terms=setup.members.map(member=>f`${n(member.weight)}\cdot(${n(member.points?.[i])})`).join('+');
+    const point=make('Прогноз ARIMA/SARIMA · '+row.date,
+      'Модель восстанавливает исходную шкалу по состоянию фильтра. При логарифмировании обратное преобразование даёт условную медиану, соответствующую выбору по MAE.',
+      f`\hat y_{T+h}=\sum_j w_j\hat y_{j,T+h}+\bar e,\qquad w_j\ge0,\ \sum_jw_j=1`,row.point,
+      setup.members.map(x=>[x.window==null?'Вся история':String(x.window),'Вес окна',x.weight]),
+      {substitution:terms+f`+(${n(setup.bias)})=${n(row.point)}`});
+    const bound=(key:'lower'|'upper')=>{
+      const paired=setup.intervalMethod==='paired', log=setup.transform==='log';
+      return make(key==='lower'?'Нижняя граница':'Верхняя граница',paired?
+        'Квантиль совместных ошибок окон оценивается на совпадающих исторических траекториях.':
+        'Statsmodels получает поточечные квантили из распределения прогноза фильтра Калмана. Они переводятся в исходные единицы.',
+        paired?(log?f`B_h=\hat y_hQ_q(y_h/\hat y_h)`:f`B_h=\hat y_h+Q_q(e_h)`):
+          (log?f`B_h=\exp(\mu_h+z_q\sigma_h)`:f`B_h=\mu_h+z_q\sigma_h+\bar e`),row[key],
+        [['q','Уровень квантиля',d.quantiles[key==='lower'?0:1]],['N','Совместных исторических траекторий',setup.intervalCount]],
+        {substitution:log?f`${n(row.point)}\cdot(${n(row[key]/row.point)})=${n(row[key])}`:
+          f`${n(row.point)}+(${n(row[key]-row.point)})=${n(row[key])}`,limit:intervalLimit});
+    };
+    return {'Модель':point,'Точечный прогноз':point,'Нижняя граница':bound('lower'),'Верхняя граница':bound('upper'),
+      'Уровень интервала':make('Прогнозный интервал','Поточечный уровень покрытия при допущениях модели.',
+        f`q_L=(1-c)/2,\qquad q_U=(1+c)/2`,r.confidence,[['c','Уровень интервала',r.confidence]],
+        {substitution:f`q_L=${n(d.quantiles[0])},\qquad q_U=${n(d.quantiles[1])}`}),
+      'Ширина интервала':make('Ширина интервала','Разность квантилей.',f`U_h-L_h`,row.upper-row.lower,[],
+        {substitution:f`${n(row.upper)}-(${n(row.lower)})=${n(row.upper-row.lower)}`}),
+      'К последнему наблюдению':make('Изменение к последнему наблюдению','Разность прогноза и факта.',f`\hat y_{T+h}-y_T`,
+        row.point-d.final.last,[],{substitution:f`${n(row.point)}-(${n(d.final.last)})=${n(row.point-d.final.last)}`})};
+  }
   if(d.ensemble){
     const terms=d.ensemble.members.map(member=>f`${n(member.weight)}\cdot(${n(member.points[i])})`).join('+');
     const point=make('Взвешенный прогноз','Неотрицательные веса минимизируют MAE на внутренних отсечениях.',

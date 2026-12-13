@@ -28,13 +28,15 @@ test('ядро WebAssembly и нативный Statsmodels на 12 рядах',a
       for(const [key,fixture] of Object.entries(reference as Record<string,{file:string}>)){
         try {
           const dataset=await call('/validate',{filename:'series.tsv',header:1,date:'Date',value:'Value'},null,new TextEncoder().encode(fixture.file).buffer);
-          const comparison=await call('/compare',{},dataset);
+          const settings={learningWindow:null,validationMode:'walk'};
+          const comparison=await call('/compare',settings,dataset);
           const forecasts:Record<string,unknown>={};
           for(const score of comparison.scores){
             if(score.excluded)continue;
-            const result=await call('/forecast',{horizon:5,confidence:.95,seed:42,model:score.id,comparison},dataset);
+            const result=await call('/forecast',{...settings,horizon:5,confidence:.95,seed:42,model:score.id,comparison},dataset);
             forecasts[score.id]={point:result.forecast.map((row:{point:number})=>row.point),sse:result.details.sse,params:result.details.params,
-              ...(score.id==='arima'?{arima:result.details.arima,
+              ...(score.id==='arima'?{arima:{...result.details.arima,bias:result.details.econometric.bias},
+                search:result.details.econometric.candidates,
                 bounds:result.forecast.map((row:{lower:number;upper:number})=>[row.lower,row.upper])}:{})};
           }
           output[key]={winner:comparison.winner,forecasts,mae:Object.fromEntries(comparison.scores.map((s:{id:string;mae?:number})=>[s.id,s.mae??null]))};
@@ -64,11 +66,10 @@ test('ядро WebAssembly и нативный Statsmodels на 12 рядах',a
           expect(row.mae.arima).toBeNull();
           continue;
         }
-        const spec=found.arima;
         const fit=filtered[key];
         const tolerance=expected.scale*.0001;
-        expect(spec.candidates.length).toBeLessThanOrEqual(8);
-        expect(spec.aic).toBeCloseTo(Math.min(...spec.candidates.flatMap((c:{aic:number|null})=>c.aic==null?[]:[c.aic])),8);
+        expect(found.search.length).toBeLessThanOrEqual(16);
+        expect(found.search.some((c:{aicc?:number})=>Number.isFinite(c.aicc))).toBe(true);
         for(let i=0;i<5;i++){
           expect(Math.abs(found.point[i]-fit.point[i]),key+'/ARIMA point').toBeLessThan(tolerance);
           for(let side=0;side<2;side++)expect(Math.abs(found.bounds[i][side]-fit.bounds[i][side]),key+'/ARIMA bounds').toBeLessThan(tolerance);
@@ -83,7 +84,7 @@ test('ядро WebAssembly и нативный Statsmodels на 12 рядах',a
       expect(Math.max(...found.point.map((v:number,i:number)=>Math.abs(v-target.point[i]))),key+'/'+model).toBeLessThan(expected.scale*.03);
       expect(Math.abs(found.sse-target.sse),key+'/'+model).toBeLessThan(Math.max(.01,target.sse*.05));
     }
-    if(['annual','monthly'].includes(key))expect(row.winner,key).toBe(expected.winner);
+    if(['monthly','flat'].includes(key))expect(row.winner,key).toBe(expected.winner);
   }
 });
 

@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import data from '../../backend/data.py?raw';
 import engine from '../../backend/engine.py?raw';
+import econometric from '../../backend/econometric.py?raw';
 import bridge from '../../backend/browser.py?raw';
 const examples=import.meta.glob('../../examples/*.tsv',{eager:true,query:'?raw',import:'default'}) as Record<string,string>;
 
@@ -12,7 +13,8 @@ async function setup(){
   py.FS.mkdirTree('/app/backend');
   py.FS.mkdirTree('/app/examples');
   for(const [name,source] of Object.entries({
-    'backend/__init__.py':'','backend/data.py':data,'backend/engine.py':engine,'backend/browser.py':bridge,
+    'backend/__init__.py':'','backend/data.py':data,'backend/engine.py':engine,
+    'backend/econometric.py':econometric,'backend/browser.py':bridge,
     ...Object.fromEntries(Object.entries(examples).map(([name,value])=>[name.replace('../../',''),value])),
   })) py.FS.writeFile('/app/'+name,source);
   await py.runPythonAsync("import sys, json\nsys.path.insert(0, '/app')\nfrom backend.browser import dispatch");

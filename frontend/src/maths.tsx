@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import katex from 'katex';
 import { api, fmt } from './types';
-import type { Bin, Config, Dataset, Model, Result } from './types';
+import type { Bin, Config, Dataset, Details, Economic, Model, Result } from './types';
 import { Chart } from './charts';
 import { Metrics, Panel, Table } from './components';
 import { MetricHelp } from './MetricHelp';
@@ -65,13 +65,16 @@ export function Methodology() {
   return <div className="methodology">
     <Panel title="Компоненты временного ряда"><p>Временной ряд — последовательность наблюдений, упорядоченных по времени. Тренд описывает долгосрочное направление изменений. Сезонность описывает повторяющиеся колебания с фиксированным периодом. Календарная частота задаёт возможную длину цикла. На странице анализа аддитивная декомпозиция оценивается скользящим средним, а ACF показывает связь ряда с его собственными лагами.</p></Panel>
     <Panel title="Наивная модель"><p>Последнее наблюдение переносится на все будущие периоды. Эта модель служит базой сравнения.</p><ModelFormula model="naive"/></Panel>
-    <Panel title="Метод Холта"><p>Экспоненциальное сглаживание обновляет состояния с учётом текущего наблюдения. Метод Холта оценивает уровень и линейный тренд.</p><ModelFormula model="holt"/></Panel>
     <Panel title="Метод Хольта–Уинтерса"><p>Аддитивная модель добавляет к уровню и тренду повторяющиеся сезонные сдвиги. Для обучения нужны минимум два полных цикла и запас наблюдений для оценки состояний.</p><ModelFormula model="winters"/></Panel>
-    <Panel title="Простое экспоненциальное сглаживание"><ModelFormula model="ses"/></Panel>
     <Panel title="Метод Холта с затуханием"><ModelFormula model="damped_holt"/></Panel>
-    <Panel title="ARIMA"><Formula>{formulas.arima[0]}</Formula><p>p задаёт порядок авторегрессии, d — число разностей, q — порядок скользящего среднего.
-      Порядок разностей проверяется только на обучении. При фиксированном d сравнивается AIC кандидатов.</p></Panel>
-    <Panel title="Оценка точности и выбор модели"><p>Первые ⌊0,8N⌋ наблюдений используются для обучения, остальные — для проверки многошагового прогноза из одной точки. Перемешивание нарушает порядок времени и позволяет использовать будущие значения при обучении. После сравнения по MAE модель обучается на всей истории.</p>
+    <Panel title="Адаптивная ARIMA/SARIMA">
+      <Formula>{f`\Phi(B^m)\phi(B)(1-B)^d(1-B^m)^D x_t=c+\Theta(B^m)\theta(B)\varepsilon_t`}</Formula>
+      <p>Порядки p, d, q относятся к обычным лагам, P, D, Q — к сезонным. ADF проверяет гипотезу о единичном корне. ACF и PACF помогают ограничить список порядков. AICc сравнивает сошедшиеся конфигурации при одинаковом преобразовании и дифференцировании. Преобразования сравниваются по внутренней MAE в исходной шкале. Для SARIMA нужны три цикла и положительная сезонная зависимость после удаления линейного тренда.</p>
+      <Formula>{f`y_t,\quad y_t-y_{t-1},\quad \log y_t-\log y_{t-1},\quad y_t-y_{t-m}`}</Formula>
+      <p>Разности берутся внутри модели пространства состояний. Прогноз первых разностей возвращается в уровни суммированием, сезонная разность восстанавливается от соответствующего прошлого сезона. Для положительного ряда с логарифмическим преобразованием экспонента прогноза логарифма даёт медиану. Это соответствует абсолютной функции потерь.</p>
+      <p>Размеры окон сравниваются на совпадающих внутренних датах. Комбинация окон и поправка среднего смещения допускаются после проверки на более позднем внутреннем блоке. Интервалы используют распределение фильтра или совместные исторические ошибки окон.</p>
+    </Panel>
+    <Panel title="Оценка точности и выбор модели"><p>Последовательная проверка стартует после первых ⌊0,8N⌋ наблюдений. После фиксации прогноза следующий факт поступает в модель. Многошаговая проверка 80/20 строит одну траекторию. Скользящая проверка строит траектории из максимум шести отсечений. Автовыбор будущего прогноза учитывает его горизонт. Итоговое обучение использует выбранную историю или окна.</p>
     <Formula>{scale}</Formula><p>Здесь k — размер проверки, e — разность факта и прогноза. MAE усредняет абсолютные отклонения, MSE — квадраты отклонений, RMSE возвращает ошибку к исходной шкале. MAPE измеряется в процентах и требует ненулевых фактических значений. Значения около нуля делают MAPE нестабильной.</p></Panel>
     <Panel title="Прогнозные интервалы и ограничения"><Formula>{residualFormula}</Formula><Formula>{quantileFormula}</Formula>
     <p>Интервал описывает неопределённость отдельного будущего наблюдения на каждом шаге. Для каждой из 5000 траекторий ошибки выбираются с возвращением из центрированных остатков. Наивная модель накапливает ошибки, а модели сглаживания обновляют уровень, тренд и сезонность по смоделированному наблюдению. Квантили берутся отдельно на каждом шаге.</p>
@@ -80,14 +83,89 @@ export function Methodology() {
       <li><a href="https://otexts.com/fpp3/exponential-smoothing.html" target="_blank" rel="noreferrer">Hyndman, Athanasopoulos. Forecasting: Principles and Practice. Экспоненциальное сглаживание</a></li>
       <li><a href="https://otexts.com/fpp3/toolbox.html" target="_blank" rel="noreferrer">Hyndman, Athanasopoulos. Оценка точности, проверка и прогнозные интервалы</a></li>
       <li><a href="https://www.statsmodels.org/stable/generated/statsmodels.tsa.holtwinters.ExponentialSmoothing.html" target="_blank" rel="noreferrer">Statsmodels. Аддитивные модели экспоненциального сглаживания</a></li>
+      <li><a href="https://ru.forecasteconomy.com/methodology" target="_blank" rel="noreferrer">Forecast Economy. Опубликованные принципы прогнозирования экономических показателей</a></li>
     </ul></Panel>
   </div>;
 }
 
 type MathProps={result:Result;config:Config;data:Dataset;busy:boolean;onModel:(m:Model)=>void};
 export function Mathematics(props:MathProps){
+  if(props.result.details.econometric)return <EconomicMath {...props}/>;
   if(props.result.details.ensemble)return <EnsembleMath {...props}/>;
   return props.result.details.arima?<ArimaMath {...props}/>:<SmoothingMath {...props}/>;
+}
+
+const transformNames:Record<string,string>={level:'Исходные значения',difference:'Первые разности',
+  log:'Логарифмические приросты',seasonal:'Сезонные разности'};
+const blendNames:Record<string,string>={single:'Одно окно',equal:'Равные веса',inverse:'Обратная MAE',mae:'Минимизация MAE'};
+export function EconomicDiagnostics({setup,config,selected=0,squared}:{setup:Economic;config?:Details['arima'];selected?:number;squared?:number}){
+  const [p,d,q]=setup.order,[P,D,Q,m]=setup.seasonal;
+  const transforms=setup.transformScores??[];
+  const previous=transforms.find(x=>x.transform===setup.transform);
+  const rows=setup.members.map(member=>[member.window??'Вся история',member.weight,member.points?.[selected],
+    member.coefficients?.map(fmt).join(', ')]);
+  const cal=setup.calibration;
+  return <>
+    <p>{transformNames[setup.transform]} · {m?`SARIMA(${p},${d},${q})(${P},${D},${Q})[${m}]`:`ARIMA(${p},${d},${q})`} <MetricHelp
+      help={{title:'Преобразование и порядок',formula:f`(1-B)^{${d}}(1-B^{${m||1}})^{${D}}x_t`,
+        substitution:f`p=${p},\quad d=${d},\quad q=${q},\quad P=${P},\quad D=${D},\quad Q=${Q}`,
+        meaning:'Внутреннее сравнение использует MAE в исходных единицах. Дифференцирование выполняется в фильтре только один раз.',
+        source:'Внутренние отсечения перед внешней проверкой.',
+        vars:[['MAE','Внутренняя ошибка преобразования',previous?.mae]]}}/>.</p>
+    {transforms.length>0&&<Table headers={['Преобразование','Внутренняя MAE']} rows={transforms.map(x=>[transformNames[x.transform],x.mae])}/>}
+    <p>ACF первых разностей · {setup.trendACF.map(fmt).join(' / ')}. PACF · {setup.trendPACF.map(fmt).join(' / ')}.
+      Сезонная корреляция после удаления тренда · {fmt(setup.seasonStrength)}.</p>
+    <Table headers={['Преобразование','(p,d,q)','(P,D,Q,m)','AICc / причина исключения']}
+      rows={setup.candidates.map(c=>[transformNames[c.transform],c.order.join(', '),c.seasonal.join(', '),c.aicc??c.excluded])}/>
+    <p>Окна выбираются по внутренней MAE на общих датах. {cal.method?blendNames[cal.method]:''}
+      {cal.checking?` · отбор ${cal.tuning}, дополнительная проверка ${cal.checking}, горизонт ${cal.horizon}.`:'.'}</p>
+    <Table headers={['Длина окна','Вес','Прогноз на выбранный шаг','Коэффициенты в шкале фильтра']} rows={rows}/>
+    {cal.blendScores?.length?<Table headers={['Кандидат','MAE на втором блоке']}
+      rows={[[blendNames.single,cal.singleMAE],...cal.blendScores.map(x=>[blendNames[x.method],x.mae]) ]}/>:null}
+    {cal.bias!=null&&<p>Средняя ошибка первого блока · {fmt(cal.bias)}. MAE второго блока до и после поправки · {fmt(cal.validationMAE)} / {fmt(cal.biasMAE)}.
+      Применённая поправка · {fmt(setup.bias)}.</p>}
+    {config&&<p>AICc итоговой модели · {fmt(config.aicc)}. Одношаговая SSE · {fmt(squared)}. ADF · {config.adf.map(x=>
+      `d = ${x.d}, статистика ${fmt(x.statistic[0])}, p = ${fmt(x.p[0])}`).join(' / ')||'недостаточно данных'}.</p>}
+  </>;
+}
+
+function EconomicMath({result,config,busy,onModel}:MathProps){
+  const [step,setStep]=useState(0);
+  const setup=result.details.econometric!, fit=result.details.arima!;
+  const row=result.forecast[Math.min(step,result.horizon-1)];
+  const h=result.forecast.indexOf(row)+1;
+  const [,d]=setup.order,[,D,,m]=setup.seasonal;
+  const log=setup.transform==='log';
+  const polynomial=(values:number[],sign:string,lag=1)=>'1'+values.map((v,i)=>f`${sign}(${mathNumber(v)})B^{${lag*(i+1)}}`).join('');
+  const lhs=f`(${polynomial(fit.seasonalAr??[],'-',m)})(${polynomial(fit.ar,'-')})(1-B)^{${d}}(1-B^{${m||1}})^{${D}}`;
+  const rhs=f`${mathNumber(fit.intercept)}+(${polynomial(fit.seasonalMa??[],'+',m)})(${polynomial(fit.ma,'+')})\varepsilon_t`;
+  const last=result.details.final.last;
+  const sample=Number(result.details.states.at(-(m||1))?.actual??last);
+  const part=setup.members.find(x=>x.weight===Math.max(...setup.members.map(x=>x.weight)))?.points?.[h-1]??row.point;
+  const anchor=h>m?(setup.members.find(x=>x.weight===Math.max(...setup.members.map(x=>x.weight)))?.points?.[h-m-1]??last):
+    Number(result.details.states.at(h-m-1)?.actual??sample);
+  const help=forecastHelp(result,h-1);
+  return <>
+    <Panel title="Адаптивная ARIMA/SARIMA" help={help['Модель']}>
+      <label>Модель<select aria-label="Модель" value={result.model} disabled={busy} onChange={e=>onModel(e.target.value as Model)}>
+        {result.comparison.scores.map(s=><option key={s.id} value={s.id} disabled={!!s.excluded}>{config.models[s.id]}</option>)}
+      </select></label>
+      <Formula>{f`${lhs}x_t=${rhs}`}</Formula>
+      <Formula>{f`x_t=\frac{${log?'\\ln(y_t)':'y_t'}-(${mathNumber(fit.center)})}{${mathNumber(fit.scale)}}`}</Formula>
+      <label>Прогнозный период<select value={h-1} onChange={e=>setStep(Number(e.target.value))}>
+        {result.forecast.map((r,i)=><option key={r.date} value={i}>{r.date}</option>)}
+      </select></label>
+      {log?<Formula>{f`y_T\exp\left(\sum_{j=1}^{${h}}\hat z_{T+j}\right)=
+        ${mathNumber(last)}\cdot\exp(${mathNumber(Math.log(part/last))})=\hat y_{T+${h}}`}</Formula>:
+        d>0?<Formula>{f`y_T+\sum_{j=1}^{${h}}\hat z_{T+j}=${mathNumber(last)}+(${mathNumber(part-last)})=\hat y_{T+${h}}`}</Formula>:
+        D>0?<Formula>{f`\tilde y_{T+${h}-${m}}+\hat z_{T+${h}}=${mathNumber(anchor)}+(${mathNumber(part-anchor)})=\hat y_{T+${h}}`}</Formula>:null}
+      <Metrics help={help} items={[[ 'Точечный прогноз',row.point],['Нижняя граница',row.lower],['Верхняя граница',row.upper]]}/>
+      <EconomicDiagnostics setup={setup} config={fit} selected={h-1} squared={result.details.sse}/>
+    </Panel>
+    <Panel title="Одношаговая история основного окна">
+      <Table headers={['Дата','Факт','Прогноз','Остаток']} rows={result.details.states.map(r=>[r.date,r.actual,r.point,r.error])}/>
+    </Panel>
+  </>;
 }
 
 function EnsembleMath({result,config}:MathProps){

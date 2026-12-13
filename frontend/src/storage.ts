@@ -1,5 +1,5 @@
 import type { Comparison, Dataset, Result, Settings } from './types';
-export type Snapshot={version?:2;data:Dataset;comparison:Comparison|null;result:Result|null;audit:Result|null;settings:Settings};
+export type Snapshot={version?:2|3;data:Dataset;comparison:Comparison|null;result:Result|null;audit:Result|null;settings:Settings;applied?:Settings|null};
 function access<T>(mode:IDBTransactionMode, operation:(store:IDBObjectStore)=>IDBRequest<T>):Promise<T>{
   return new Promise((resolve,reject)=>{
     const open=indexedDB.open('timeseries-analytics',1);

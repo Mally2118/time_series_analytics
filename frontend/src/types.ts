@@ -15,14 +15,22 @@ export type Dataset = {
 export type ForecastRow = {date:string;point:number;lower:number;upper:number};
 export type ValidationRow = {date:string;actual:number;point:number;error:number;absolute:number;square:number;origin?:string;step?:number;last?:number;direction?:boolean};
 export type ValidationFit = Pick<Details,'params'|'initial'|'final'|'sse'|'optimization'> & {origin:string;train:number};
+export type Economic = {transform:string;order:number[];seasonal:number[];bias:number;refitEvery:number;
+  members:{window:number|null;weight:number;points?:number[];coefficients?:number[]}[];
+  candidates:{transform:string;order:number[];seasonal:number[];aicc?:number;excluded?:string}[];
+  transformHorizon:number;transformScores:{transform:string;mae:number}[];
+  trendACF:number[];trendPACF:number[];seasonStrength:number|null;
+  intervalMethod?:'paired'|'state-space';intervalCount?:number;
+  calibration:{method?:string;horizon?:number;tuning?:number;checking?:number;singleMAE?:number;
+    validationMAE?:number;bias?:number;biasMAE?:number;biasApplied?:boolean;blendScores?:{method:string;mae:number}[]}};
 export type Score = {id:Model;excluded?:string;mae?:number;mse?:number;rmse?:number;mape?:number|null;skill?:number|null;
   da?:number;horizon_da?:number[];window?:number|null;window_candidates?:{window:number|null;mae:number;horizon:number}[];refits?:number;
   bias?:number;lag1?:(number|null)[];large_mae?:number|null;large_count?:number;large_threshold?:number;
   absolute_sum?:number;square_sum?:number;relative_sum?:number|null;validation?:ValidationRow[];
-  horizon_mae?:number[];fits?:ValidationFit[];warnings?:string[]};
+  horizon_mae?:number[];fits?:ValidationFit[];warnings?:string[];econometric?:Economic};
 export type Member = {id:Model;weight:number;window:number|null};
 export type Comparison = { split:number; scores:Score[]; winner:Model; mode?:'holdout'|'rolling'|'walk';
-  horizon?:number; origins?:string[]; warnings?:string[];key?:[string,number|null,number,number,(number|'auto'|null)?,boolean?];
+  horizon?:number; origins?:string[]; warnings?:string[];key?:[string,number|null,number,number,(number|'auto'|null)?,boolean?,string?];
   ensemble?:Score & {weights?:Member[];calibration?:{origins:number;horizon:number;end:string}};
   training?:{start:string;end:string;count:number;excluded:number;preset:string};analysis?:Partial<Dataset> };
 export type ValidationSettings = {validationMode?:'holdout'|'rolling'|'walk'; validationHorizon?:number|null;
@@ -31,8 +39,10 @@ export type ValidationSettings = {validationMode?:'holdout'|'rolling'|'walk'; va
 export type Settings = ValidationSettings & {horizon:number; confidence:number; model:Model|'auto'; seed:number;
   residualWindow?:string;residualFrom?:string;residualTo?:string};
 export type Details = {
+  econometric?:Economic;
   ensemble?:{members:(Member & {points:number[]})[]; count:number;start:string;end:string};
-  arima?:{order:number[];ar:number[];ma:number[];mean:number|null;aic:number;llf:number;k:number;scale:number;center:number;
+  arima?:{order:number[];ar:number[];ma:number[];mean?:number|null;aic:number;aicc?:number;llf:number;k:number;scale:number;center:number;
+    intercept?:number;seasonalAr?:number[];seasonalMa?:number[];
     adf:{d:number;p:number[];statistic:number[]}[];candidates:{p:number;q:number;aic:number|null}[]} | null;
   standard_errors?:number[];
   params:Record<string,number>; initial:{level?:number;trend?:number;seasonal?:number[]};
@@ -49,7 +59,8 @@ export type Details = {
   diagnostics?:{acf:number[];lag:number;q:number;p:number;count?:number;cross?:number;total?:number}|null;
 };
 export type Result = {id:string;model:Model;choice?:Settings['model'];trajectory?:number[];reason:string;mae:number;confidence:number;horizon:number;seed:number;
-  forecast:ForecastRow[];details:Details;comparison:Comparison;warnings?:string[]};
+  forecast:ForecastRow[];details:Details;comparison:Comparison;warnings?:string[];
+  inflation?:{date:string;point:number;numerator:number;denominator:number;projected:boolean}[]};
 export type Bin = {lower:number;upper:number;count:number};
 
 export async function api<T>(url:string, init?:RequestInit):Promise<T> {

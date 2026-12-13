@@ -32,13 +32,13 @@ def make_reference():
         references[key] = row
         try:
             s, offset, m = data.prepare(frame,"Date","Value")
-            comp = engine.evaluate(s,m)
+            comp = engine.evaluate(s,m,"walk",1,economics={})
             forecasts = {}
             for score in comp["scores"]:
                 if "excluded" not in score:
-                    fit = engine.fit(score["id"],s.to_numpy(),m)
-                    audit = engine.audit(fit,data.dates_json(s.index),m if score["id"] in engine.SEASONAL else None)
-                    forecasts[score["id"]] = dict(point=fit.point(5).tolist(), sse=audit["sse"], params=audit["params"])
+                    result,_ = engine.forecast(s,offset,m,comp,5,.95,score["id"])
+                    forecasts[score["id"]] = dict(point=[r["point"] for r in result["forecast"]],
+                        sse=result["details"]["sse"],params=result["details"]["params"])
             row.update(scale=float(max(1,np.ptp(s))), winner=comp["winner"], forecasts=forecasts,
                        mae={a["id"]:a.get("mae") for a in comp["scores"]})
         except ValueError as exc:

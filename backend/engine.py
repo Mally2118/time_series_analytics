@@ -14,6 +14,8 @@ from .data import dates_json
 NAMES = {"naive": "Наивная", "holt": "Холта", "winters": "Хольта–Уинтерса",
          "ses": "SES", "damped_holt": "Холта с затуханием",
          "arima": "ARIMA"}
+MODELS = {name: NAMES[name] for name in ("naive","damped_holt","winters")}
+MODELS["arima"] = "Адаптивная ARIMA/SARIMA"
 SEASONAL = {"winters", "damped_winters"}
 DAMPED = {"damped_holt", "damped_winters"}
 MAX_ORIGINS = 6
@@ -229,7 +231,8 @@ def minimum_history(name, period):
     return 12 if name == "arima" else 6
 
 
-def history_grid(name, values, start, origins, steps, period, window=None, adaptive=False, notify=None):
+def history_grid(name, values, start, origins, steps, period, window=None, adaptive=False, notify=None,
+                 fitter=None, refit_every=REFIT_EVERY):
     """Every origin consumes the prefix strictly before that origin."""
     first = max(start, origins[0]-window) if window else start
     needed = minimum_history(name,period)
@@ -244,10 +247,10 @@ def history_grid(name, values, start, origins, steps, period, window=None, adapt
             notify()
         left = max(start,end-window) if window else start
         history = values[left:end]
-        if i == 0 or not adaptive or end-last_refit >= REFIT_EVERY:
+        if i == 0 or not adaptive or end-last_refit >= refit_every:
             last_refit = end
             try:
-                new_fit = fit(name,history,period)
+                new_fit = fitter(history) if fitter else fit(name,history,period)
             except ValueError:
                 if base is None or not adaptive:
                     raise
@@ -264,11 +267,12 @@ def history_grid(name, values, start, origins, steps, period, window=None, adapt
                 previous = end
         if end != previous:
             if isinstance(base, ArimaFit):
+                to_state = getattr(base,"to_state",lambda x:(x-base.center)/base.scale)
                 if window:
-                    spec = base.model.model.clone((history-base.center)/base.scale)
+                    spec = base.model.model.clone(to_state(history))
                     arima = spec.filter(base.specification["coefficients"])
                 else:
-                    arima = arima.extend((values[previous:end]-base.center)/base.scale)
+                    arima = arima.extend(to_state(values[previous:end]))
             elif window and base.model is not None:
                 initial = smoothing_spec(name,history,period).initial_values()
                 state = SmoothingState(base,initial)
@@ -278,14 +282,15 @@ def history_grid(name, values, start, origins, steps, period, window=None, adapt
                 for observation in values[previous:end]:
                     state.update(observation)
         if isinstance(base, ArimaFit):
-            predictions.append(np.asarray(arima.forecast(steps))*base.scale+base.center)
+            restore = getattr(base,"from_state",lambda x:np.asarray(x)*base.scale+base.center)
+            predictions.append(restore(arima.forecast(steps)))
         else:
             predictions.append(state.point(steps))
         previous = end
     return np.asarray(predictions), estimates
 
 
-def inner_window(name, values, start, stop, steps, period):
+def inner_window(name, values, start, stop, steps, period, windows=WINDOWS):
     needed = minimum_history(name,period)
     steps = min(steps,6,stop-start-needed-3)
     if steps<1:
@@ -295,7 +300,7 @@ def inner_window(name, values, start, stop, steps, period):
         raise ValueError(f"Для подбора окна нужны {needed+steps+3} наблюдений до первой внешней проверки.")
     actual = np.stack([values[end:end+steps] for end in origins])
     candidates = []
-    for size in (None, *[n for n in WINDOWS if needed <= n < origins[0]-start]):
+    for size in (None, *[n for n in windows if needed <= n < origins[0]-start]):
         try:
             points, _ = history_grid(name,values,start,origins,steps,period,size,adaptive=True)
             error = float(np.mean(np.abs(actual-points)))
@@ -343,7 +348,7 @@ def evaluate_predictions(actual, points, values, dates, origins, steps):
                 horizon_da=(100*direction.reshape(-1,steps).mean(axis=0)).tolist())
 
 
-def validation_plan(size, period, mode, horizon):
+def validation_plan(size, period, mode, horizon, modern=False):
     seasonal_min = max(2 * period, period + 5) if period else None
     warnings = []
     if mode == "holdout":
@@ -355,10 +360,10 @@ def validation_plan(size, period, mode, horizon):
         if type(horizon) is not int or horizon not in (1,3,6,12,24):
             raise ValueError("Для последовательной проверки выберите 1, 3, 6, 12 или 24 шага.")
         last = size-horizon
-        first = max(min(4*size//5,last-3),6)
+        first = max(4*size//5,6) if modern else max(min(4*size//5,last-3),6)
         if last < first:
             raise ValueError("Недостаточно данных для указанного горизонта.")
-        if last-first+1 > MAX_WALK_ORIGINS:
+        if not modern and last-first+1 > MAX_WALK_ORIGINS:
             first = last-MAX_WALK_ORIGINS+1
             warnings.append(f"Взяты последние {MAX_WALK_ORIGINS} последовательных отсечений.")
         return list(range(first,last+1)),horizon,seasonal_min,warnings
@@ -430,12 +435,12 @@ def validate_ensemble(scores, values, start, origins, steps, dates, period, adap
 
 
 def evaluate(series, period, mode="holdout", horizon=None, progress=None, model_names=None,
-             start=0, window=None, ensemble=False, origins_override=None):
+             start=0, window=None, ensemble=False, origins_override=None, economics=None):
     values = series.to_numpy()
     dates = dates_json(series.index)
     if origins_override is None:
         origins,steps,seasonal_min,warnings = validation_plan(
-            len(values),period,mode,(horizon or 1) if mode in ("rolling","walk") else horizon)
+            len(values),period,mode,(horizon or 1) if mode in ("rolling","walk") else horizon,economics is not None)
     else:
         origins,steps = origins_override,horizon
         seasonal_min,warnings = max(2*period,period+5) if period else None,[]
@@ -444,7 +449,7 @@ def evaluate(series, period, mode="holdout", horizon=None, progress=None, model_
     if split-start < 6:
         raise ValueError("До общей первой точки отсечения требуется минимум 6 наблюдений. Расширьте историю.")
     train_scale = float(np.mean(np.abs(np.diff(values[start:split]))))
-    names = model_names or NAMES
+    names = model_names or (MODELS if economics is not None else NAMES)
     adaptive = mode == "walk"
     work = len(origins) * sum(key not in SEASONAL or (seasonal_min is not None and split-start>=seasonal_min) for key in names)
     completed = 0
@@ -460,12 +465,46 @@ def evaluate(series, period, mode="holdout", horizon=None, progress=None, model_
 
             candidates = []
             size = window
-            if window == "auto":
+            refit_every = max(REFIT_EVERY,(len(origins)+11)//12) if economics is not None else REFIT_EVERY
+            if economics is not None and key == "arima":
+                from .econometric import calibrate
                 if progress:
-                    progress(completed+1,work,NAMES.get(key,key)+" · подбор окна")
-                size,candidates = inner_window(key,values,start,split,steps,period)
+                    progress(completed+1,work,MODELS[key]+" · внутренняя проверка")
+                form,selection,members,bias,candidates,calibration = calibrate(
+                    values,start,split,steps,period,economics.get("indicator",""),window,history_grid,
+                    economics.get("combination",True),economics.get("correction",True),economics.get("transform"))
+                grids,estimates = [],[]
+                weights = []
+                for i,member in enumerate(members):
+                    grid,fits = history_grid(key,values,start,origins,steps,period,member["window"],adaptive,
+                                            notify if i==0 else None,fitter=form.fit,refit_every=refit_every)
+                    grids.append(grid)
+                    weights.append(member["weight"])
+                    if not estimates:
+                        estimates = fits
+                pred = np.tensordot(weights,np.asarray(grids),axes=1)+bias
+                size = max(members,key=lambda member:member["weight"])["window"]
+                entry.update(econometric=dict(selection,transform=form.transform,order=list(form.order),
+                    seasonal=list(form.seasonal),members=members,bias=bias,calibration=calibration,refitEvery=refit_every))
+            else:
+                if window == "auto" and key != "naive":
+                    if progress:
+                        progress(completed+1,work,NAMES.get(key,key)+" · подбор окна")
+                    if economics is None:
+                        size,candidates = inner_window(key,values,start,split,steps,period)
+                    else:
+                        from .econometric import windows_for
+                        try:
+                            size,candidates = inner_window(key,values,start,split,steps,period,windows_for(period))
+                        except ValueError:
+                            size = None
+                elif window == "auto":
+                    size = None
+                pred, estimates = history_grid(key,values,start,origins,steps,period,size,adaptive,notify,
+                                               refit_every=refit_every)
+            if not np.isfinite(pred).all():
+                raise ValueError("Модель вернула нечисловые значения.")
             entry["window"] = size
-            pred, estimates = history_grid(key,values,start,origins,steps,period,size,adaptive,notify)
             fits = [dict(audit(model,dates[left:end],period if key in SEASONAL else None,include_states=False),
                          origin=dates[end-1],train=end-left)
                     for end,left,model in estimates if model.model is not None]
@@ -621,23 +660,34 @@ def history_window(series, params):
     return start,end
 
 
-def compare_window(series, offset, period, params, cached=None, progress=None):
+def compare_window(series, offset, period, params, cached=None, progress=None, economics=None):
     start,end = history_window(series,params)
-    mode = params.get("validationMode","holdout")
+    mode = params.get("validationMode","walk" if economics is not None else "holdout")
     horizon = params.get("validationHorizon") or (1 if mode in ("rolling","walk") else None)
-    window = params.get("learningWindow")
+    window = params.get("learningWindow","auto" if economics is not None else None)
+    if economics is not None and params.get("trainingPreset") == "custom" and window == "auto":
+        window = None
+    requested = params.get("horizon")
+    if economics is not None and params.get("model") == "auto" and requested:
+        if requested == 1:
+            mode,horizon = "walk",1
+        elif end - max(6,end//2,start+6) >= 3:
+            mode,horizon = "rolling",min(requested,end-max(6,end//2,start+6)-1)
     if window not in (None,"auto") and (type(window) is not int or not 6 <= window <= 10000):
         raise ValueError("Размер скользящего окна должен быть от 6 до 10000 наблюдений.")
     if type(window) is int:
-        origins,_,_,_ = validation_plan(end,period,mode,horizon)
+        origins,_,_,_ = validation_plan(end,period,mode,horizon,economics is not None)
         if origins[0]-start < window:
             raise ValueError("До первого отсечения меньше наблюдений, чем в выбранном окне.")
-    ensemble = bool(params.get("ensemble") or params.get("model")=="ensemble")
+    ensemble = economics is None and bool(params.get("ensemble") or params.get("model")=="ensemble")
     key = [mode,horizon,start,end,window,ensemble]
+    if economics is not None:
+        key.append("economy-v1")
     if cached and cached.get("key") == key:
         return cached,series.iloc[start:end]
     selected = series.iloc[start:end]
-    comparison = evaluate(series.iloc[:end],period,mode,horizon,progress,start=start,window=window,ensemble=ensemble)
+    comparison = evaluate(series.iloc[:end],period,mode,horizon,progress,start=start,window=window,
+                          ensemble=ensemble,economics=economics)
     comparison.update(key=key, training=dict(start=dates_json(selected.index[:1])[0],
         end=dates_json(selected.index[-1:])[0], count=len(selected), excluded=len(series)-len(selected),
         preset=params.get("trainingPreset") or "all"))
@@ -698,14 +748,118 @@ def forecast_ensemble(series, offset, period, comparison, horizon, confidence, s
                                            end=dates_json(series.index[origins[-1]-1:origins[-1]])[0]))),None
 
 
+def forecast_economic(series,offset,period,comparison,score,horizon,confidence,seed,bounds):
+    from .econometric import ERRORS, Specification
+
+    calibration = score["econometric"]
+    form = Specification(calibration["transform"],tuple(calibration["order"]),tuple(calibration["seasonal"]))
+    values = series.to_numpy()
+    members = calibration["members"]
+    bias = calibration["bias"]
+    quantiles = [(1-confidence)/2,(1+confidence)/2]
+    warning = ""
+
+    def estimate(member):
+        size = member["window"]
+        fitted = form.fit(values[-size:] if size else values)
+        return fitted,fitted.point(horizon)
+
+    interval_method = "state-space"
+    interval_count = 0
+    try:
+        estimates = [estimate(member) for member in members]
+        if len(members)>1:
+            floor = max(3*form.seasonal[-1], 12, *(member["window"] or 0 for member in members))
+            last = len(values)-horizon
+            origins = list(range(max(floor,last-15),last+1))
+            if len(origins)<8:
+                raise ValueError("меньше восьми завершённых исторических траекторий")
+            histories = [history_grid("arima",values,0,origins,horizon,period,member["window"],True,
+                                      fitter=form.fit)[0] for member in members]
+            weights = [member["weight"] for member in members]
+            points = np.dot(weights,np.asarray([point for _,point in estimates]))+bias
+            actual = np.stack([values[end:end+horizon] for end in origins])
+            fitted_points = np.tensordot(weights,np.asarray(histories),axes=1)
+            if form.transform == "log":
+                # Relative paired errors preserve positivity after back-transformation.
+                ratios = actual/fitted_points
+                limits = (points*np.quantile(ratios,quantiles,axis=0)).T
+            else:
+                limits = (points+np.quantile(actual-fitted_points-bias,quantiles,axis=0)).T
+            interval_method,interval_count = "paired",len(origins)
+        else:
+            fitted,points = estimates[0]
+            points = points+bias
+            limits = fitted.interval(horizon,confidence)+bias
+    except ERRORS as exc:
+        if len(members)==1:
+            raise
+        # If joint uncertainty cannot be estimated, use the calibrated primary window.
+        original_error = str(exc)
+        primary_order = sorted(members,key=lambda member:member["weight"],reverse=True)
+        for member in primary_order:
+            try:
+                fitted,points = estimate(member)
+                limits = fitted.interval(horizon,confidence)
+                break
+            except ERRORS:
+                continue
+        else:
+            raise ValueError("Итоговая оценка ARIMA/SARIMA не сошлась ни на одном выбранном окне.") from exc
+        members,estimates,bias = [dict(member,weight=1.)],[(fitted,points)],0.
+        warning = f"Использовано одно окно: совместный интервал недоступен ({original_error})."
+    if not np.isfinite(limits).all() or not np.isfinite(points).all():
+        raise ValueError("ARIMA/SARIMA вернула нечисловой прогноз.")
+    dominant = int(np.argmax([member["weight"] for member in members]))
+    fitted = estimates[dominant][0]
+    details = audit(fitted,dates_json(series.index[-len(fitted.values):]),None)
+    errors = fitted.values-fitted.fitted()
+    errors = errors[np.isfinite(errors)]
+    diagnostics = residual_diagnostics(errors)
+    dates = dates_json(pd.date_range(series.index[-1],periods=horizon+1,freq=offset)[1:])
+    components = [dict(step=i,base=float(point),trend=0.,seasonal=0.) for i,point in enumerate(points,1)]
+    issues = forecast_warnings(series,"arima",score,comparison,components,points,dates,diagnostics,bounds)
+    if warning:
+        issues.append(warning)
+    if interval_count:
+        issues.append(f"Интервал по {interval_count} совместным историческим траекториям. Целевые периоды могут перекрываться.")
+    enriched = dict(calibration, members=[dict(member,points=fit_points.tolist(),
+                                              coefficients=fit.specification["coefficients"])
+                                          for member,(fit,fit_points) in zip(members,estimates)],
+                    bias=bias,intervalMethod=interval_method,intervalCount=interval_count)
+    return dict(model="arima",reason="Конфигурация и окно оценены на внутренней хронологической проверке.",
+                mae=score["mae"],confidence=confidence,seed=seed,horizon=horizon,warnings=issues,
+                forecast=[dict(date=date,point=float(point),lower=float(lo),upper=float(hi))
+                          for date,point,(lo,hi) in zip(dates,points,limits)],
+                details=dict(details,arima=dict(details["arima"],adf=calibration["adf"]),
+                             econometric=enriched,components=components,diagnostics=diagnostics,
+                             centered=[],paths=0,residual_mean=float(np.mean(errors)),quantiles=quantiles)),None
+
+
+def derived_inflation(series, rows, indicator, period):
+    if indicator != "Базовый индекс цен" or period != 12:
+        return []
+    levels = np.r_[series.to_numpy(),[row["point"] for row in rows]]
+    n = len(series)
+    if n < 12 or np.any(levels <= 0):
+        return []
+    return [dict(date=row["date"],point=float(100*(levels[i]/levels[i-12]-1)),
+                 numerator=float(levels[i]),denominator=float(levels[i-12]),projected=i-12>=n)
+            for i,row in enumerate(rows,n)]
+
+
 def forecast(series, offset, period, comparison, horizon, confidence, choice="auto", seed=42, bounds=None,
              residual_window="all", residual_from="", residual_to=""):
     if choice == "ensemble":
         return forecast_ensemble(series,offset,period,comparison,horizon,confidence,seed,bounds)
     key = comparison["winner"] if choice == "auto" else choice
-    score = next(item for item in comparison["scores"] if item["id"] == key)
+    score = next((item for item in comparison["scores"] if item["id"] == key),None)
+    if score is None:
+        raise ValueError("Эта модель недоступна в текущем сравнении.")
     if "excluded" in score:
         raise ValueError(score["excluded"])
+    if score.get("econometric"):
+        return forecast_economic(series,offset,period,comparison,score,horizon,confidence,seed,bounds)
     if score.get("window"):
         series = series.iloc[-score["window"]:]
     fitted = fit(key, series.to_numpy(), period)

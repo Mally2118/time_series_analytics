@@ -73,10 +73,12 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
           const html=rows.map(({item,row})=>{
             const color=typeof item.color==='string'&&/^#[a-f0-9]{6}$/i.test(item.color)?item.color:'#434b59';
             return '<tr><td><span class="model-dot" style="background:'+color+'"></span>'+escapeTip(item.seriesName)+'</td><td>'+
-              number(row.point)+'</td><td>'+number(row.absolute)+'</td></tr>';
+              number(row.point)+'</td><td>'+number(row.error)+'</td></tr>';
           }).join('');
           return '<strong>'+escapeTip(date)+'</strong><div>Факт: '+(actual==null?'—':escapeTip(number(actual)+suffix))+'</div>'+
-            (rows.length?'<table><thead><tr><th>Модель</th><th>Прогноз</th><th>|Ошибка|</th></tr></thead><tbody>'+html+'</tbody></table>':'');
+            (rows.length?'<div>Построен '+escapeTip(rows[0].row.origin??'—')+
+              ' · последний факт '+escapeTip(rows[0].row.last==null?'—':number(rows[0].row.last)+suffix)+
+              '</div><table><thead><tr><th>Модель</th><th>Прогноз</th><th>Ошибка</th></tr></thead><tbody>'+html+'</tbody></table>':'');
         }
         const forecast=future?.find(row=>row.date===date);
         return [date,...items.flatMap(item=>{
@@ -244,7 +246,7 @@ export function History({data,result,trend=false,modelName}:{data:Dataset;result
       series.push(line('Нижняя граница',lower,style),line('Верхняя граница',upper,style));
     }
     series.push(line(forecastName,[...beforeBoundary,data.values.at(-1)!,...future.map(row=>row.point)],
-      {...modelStyle(result!.model),showSymbol:true,symbolSize:5,z:5}));
+      {lineStyle:{color:'#178451',type:'dashed',width:2.5},itemStyle:{color:'#178451'},showSymbol:true,symbolSize:5,z:5}));
   }
   const legend=['История',...(trend?['Линейный тренд']:[]),
     ...(result?[forecastName]:[]),...(mode==='band'?['Интервал']:mode==='lines'?['Нижняя граница','Верхняя граница']:[])];
@@ -265,6 +267,8 @@ export function ValidationChart({data,comparison,names,focus}:{data:Dataset;comp
   useEffect(()=>{if(focus){setSelected(focus);setChosen([focus]);setMode('selected');}},[focus]);
   const [step,setStep]=useState(1);
   const rolling=comparison.mode==='rolling'||comparison.mode==='walk';
+  const oneStep=comparison.mode==='walk'&&comparison.horizon===1;
+  useEffect(()=>setStep(1),[comparison]);
   const scores=useMemo(()=>comparison.scores.filter(score=>score.validation),[comparison]);
   const selection=scores.find(score=>score.id===selected)??scores.find(score=>score.id===comparison.winner)!;
   const byModel=useMemo(()=>new Map(scores.map(score=>[names[score.id],
@@ -272,7 +276,7 @@ export function ValidationChart({data,comparison,names,focus}:{data:Dataset;comp
   const plotted=(chosen:typeof scores, metric:'point'|'error'|'absolute')=>{
     const series=chosen.map(score=>line(names[score.id],
       data.dates.map(date=>byModel.get(names[score.id])?.get(date)?.[metric]??null),
-      {...modelStyle(score.id),connectNulls:false,showSymbol:rolling,symbolSize:7,...(!rolling?{sampling:'minmax'}:{})}));
+      {...modelStyle(score.id),connectNulls:false,showSymbol:rolling&&!oneStep,symbolSize:7,...(!rolling||oneStep?{sampling:'minmax'}:{})}));
     if(metric==='point')series.unshift(line('Фактические значения',data.values,
       {sampling:'minmax',markLine:boundary(data.dates[comparison.split])}));
     return series;
@@ -302,7 +306,7 @@ export function ValidationChart({data,comparison,names,focus}:{data:Dataset;comp
       {mode!=='errors'&&<label>Подсказка<select value={singleTip?'single':'all'} onChange={e=>setSingleTip(e.target.value==='single')}>
         <option value="all">Все видимые модели</option><option value="single">Только выбранная модель</option>
       </select></label>}
-      {rolling&&<label>Шаг прогноза на графике<select value={step} onChange={e=>setStep(Number(e.target.value))}>
+      {rolling&&(comparison.horizon??1)>1&&<label>Шаг прогноза на графике<select value={step} onChange={e=>setStep(Number(e.target.value))}>
         {Array.from({length:comparison.horizon!},(_,i)=><option key={i} value={i+1}>{i+1}</option>)}
       </select></label>}
     </div>

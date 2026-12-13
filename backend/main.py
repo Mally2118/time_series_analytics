@@ -85,8 +85,8 @@ class Selection(BaseModel):
 
 
 class ValidationParams(BaseModel):
-    validationMode: Literal["holdout", "rolling", "walk"] = "holdout"
-    learningWindow: int | Literal["auto"] | None = None
+    validationMode: Literal["holdout", "rolling", "walk"] = "walk"
+    learningWindow: int | Literal["auto"] | None = "auto"
     ensemble: bool = False
     validationHorizon: int | None = Field(default=None, ge=1, le=engine.MAX_HORIZON, strict=True)
     trainingPreset: Literal["all","3","5","10","custom"] = "all"
@@ -100,7 +100,7 @@ class ForecastParams(ValidationParams):
     residualTo: str = ""
     horizon: int = Field(ge=1, le=engine.MAX_HORIZON, strict=True)
     confidence: Literal[0.8, 0.9, 0.95, 0.99] = 0.95
-    model: Literal["auto", "naive", "holt", "winters", "ses", "damped_holt", "arima", "ensemble"] = "auto"
+    model: Literal["auto", "naive", "winters", "damped_holt", "arima"] = "auto"
     seed: int = Field(default=42, ge=0, le=4294967295, strict=True)
 
 
@@ -138,7 +138,7 @@ def preview(book, sheet):
 
 @app.get("/api/config")
 def config():
-    return {"frequencies": data.FREQUENCIES, "models": engine.NAMES, "maxHorizon": engine.MAX_HORIZON,
+    return {"frequencies": data.FREQUENCIES, "models": engine.MODELS, "maxHorizon": engine.MAX_HORIZON,
             "demos": data.demo_catalog()}
 
 
@@ -196,7 +196,8 @@ def demo(key: str, request: Request, response: Response):
     name, filename = data.DEMOS[key]
     with session(request, response) as record:
         frame = pd.read_csv(data.EXAMPLES / filename, sep="\t")
-        return set_series(record, frame, Selection(date="Date", value="Value",units=data.DEMO_UNITS.get(key,"")), name)
+        return set_series(record, frame, Selection(date="Date", value="Value",units=data.DEMO_UNITS.get(key,""),
+                                                  indicator=data.DEMO_INDICATORS.get(key,"")), name)
 
 
 @app.get("/api/analysis")
@@ -217,7 +218,8 @@ def computation():
 
 def model_comparison(record, params):
     series, offset, period = require(record, "dataset", "Сначала подтвердите загрузку ряда.")
-    comp,selected = engine.compare_window(series,offset,period,params.model_dump(),record.get("comparison"))
+    comp,selected = engine.compare_window(series,offset,period,params.model_dump(),record.get("comparison"),
+                                          economics=dict(indicator=record["analysis"].get("indicator","")))
     record["comparison"] = comp
     return comp,selected
 
@@ -247,6 +249,7 @@ def predict(params: ForecastParams, request: Request, response: Response):
         except (OverflowError, pd.errors.OutOfBoundsDatetime) as exc:
             raise ValueError("Горизонт выходит за пределы допустимых дат.") from exc
         result["id"] = uuid4().hex
+        result["inflation"] = engine.derived_inflation(selected,result["forecast"],record["analysis"]["indicator"],dataset[2])
         histograms = [engine.histogram_counts(path) for path in simulations] if simulations is not None else []
         if len(record["results"]) >= 5:
             del record["results"][next(iter(record["results"]))]

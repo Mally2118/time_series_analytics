@@ -10,7 +10,7 @@ test('пояснения показателей согласованы с ряд
   const nav=page.getByRole('navigation');
   const dialog=page.getByRole('dialog');
   const about=(name:string)=>page.getByRole('button',{name:'Как рассчитывается показатель? '+name,exact:true});
-  await page.getByRole('button',{name:'Годовой ряд с линейным трендом'}).click({timeout:150_000});
+  await page.getByRole('button',{name:'Постоянный ряд'}).click({timeout:150_000});
   await about('Количество наблюдений').click();
   await expect(dialog.locator('.metric-result')).toHaveText('30');
   await expect(dialog.locator('.katex').first()).toBeVisible();
@@ -18,7 +18,7 @@ test('пояснения показателей согласованы с ряд
   await expect(dialog).toHaveCount(0);
   await expect(about('Количество наблюдений')).toBeFocused();
   await nav.getByRole('link',{name:'Анализ временного ряда'}).click();
-  for(const name of ['Среднее арифметическое','Медиана','Выборочная дисперсия','Коэффициент наклона линейного тренда','Коэффициент детерминации R²']){
+  for(const name of ['Среднее арифметическое','Медиана','Выборочная дисперсия','Коэффициент наклона линейного тренда']){
     await about(name).first().click();
     await expect(dialog.locator('.katex').first()).toBeVisible();
     await dialog.getByRole('button',{name:'Закрыть пояснение'}).click();
@@ -42,7 +42,8 @@ test('пояснения показателей согласованы с ряд
   await page.mouse.click(1,1);
   await expect(dialog).toHaveCount(0);
   await nav.getByRole('link',{name:'Сравнение моделей'}).click();
-  for(const label of ['Холта','Хольта–Уинтерса']){
+  await page.getByRole('button',{name:'Сравнить модели'}).click();
+  for(const label of ['Холта с затуханием','Хольта–Уинтерса']){
     const row=page.getByRole('row').filter({has:page.getByRole('cell',{name:label,exact:true})});
     const cell=row.locator('td').nth(1);
     await cell.getByRole('button',{name:/MAE/}).click();
