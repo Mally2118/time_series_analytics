@@ -3,7 +3,11 @@ export type Cell = string | number | null;
 export type Row = Record<string, Cell>;
 export type Config = { frequencies: Record<string,string>; models: Record<Model,string>; maxHorizon:number; demos:{id:string;name:string}[] };
 export type Preview = { filename:string; sheets:string[]; sheet:string|null; columns:string[]; rows:Cell[][]; count:number; issue?:string };
+export type Gap={date:string;a:string;b:string;left:number;right:number;step:number;span:number;method:string;value:number|null};
+export type GapReport={frequency:string;expected:number;actual:number;gaps:Gap[];ranges:[string,string][];range?:[string,string,number]};
+export type Repair={method:string;manual?:Record<string,string>;start?:string;end?:string;confirmed?:boolean};
 export type Dataset = {
+  repairs?:Gap[];
   name:string; valueName:string; units?:string; indicator?:string; lowerBound?:number|null; upperBound?:number|null;
   dates:string[]; values:number[]; trend:number[]; slope:number;
   stats:{count:number; start:string; end:string; freq:string; frequency:string; period:number|null;
@@ -24,10 +28,10 @@ export type Economic = {transform:string;order:number[];seasonal:number[];bias:n
   calibration:{method?:string;horizon?:number;tuning?:number;checking?:number;singleMAE?:number;
     validationMAE?:number;bias?:number;biasMAE?:number;biasApplied?:boolean;blendScores?:{method:string;mae:number}[]}};
 export type Score = {id:Model;excluded?:string;mae?:number;mse?:number;rmse?:number;mape?:number|null;skill?:number|null;
-  da?:number;horizon_da?:number[];window?:number|null;window_candidates?:{window:number|null;mae:number;horizon:number}[];refits?:number;
+  da?:number;horizon_da?:(number|null)[];window?:number|null;window_candidates?:{window:number|null;mae:number;horizon:number}[];refits?:number;
   bias?:number;lag1?:(number|null)[];large_mae?:number|null;large_count?:number;large_threshold?:number;
   absolute_sum?:number;square_sum?:number;relative_sum?:number|null;validation?:ValidationRow[];
-  horizon_mae?:number[];fits?:ValidationFit[];warnings?:string[];econometric?:Economic};
+  horizon_mae?:(number|null)[];fits?:ValidationFit[];warnings?:string[];econometric?:Economic};
 export type Member = {id:Model;weight:number;window:number|null};
 export type Comparison = { split:number; scores:Score[]; winner:Model; mode?:'holdout'|'rolling'|'walk';
   horizon?:number; origins?:string[]; warnings?:string[];key?:[string,number|null,number,number,(number|'auto'|null)?,boolean?,string?];

@@ -28,6 +28,10 @@ test('ядро WebAssembly и нативный Statsmodels на 12 рядах',a
       for(const [key,fixture] of Object.entries(reference as Record<string,{file:string}>)){
         try {
           const dataset=await call('/validate',{filename:'series.tsv',header:1,date:'Date',value:'Value'},null,new TextEncoder().encode(fixture.file).buffer);
+          if(dataset.report){
+            output[key]={gaps:dataset.report.gaps.map((gap:{date:string})=>gap.date)};
+            continue;
+          }
           const settings={learningWindow:null,validationMode:'walk'};
           const comparison=await call('/compare',settings,dataset);
           const forecasts:Record<string,unknown>={};
@@ -57,6 +61,10 @@ test('ядро WebAssembly и нативный Statsmodels на 12 рядах',a
     {cwd:'..',input:JSON.stringify(arima),encoding:'utf8'}));
   for(const [key,expected] of Object.entries(reference as Record<string,any>)){
     const row=actual[key];
+    if(key==='gap'){
+      expect(row.gaps).toEqual(['1995-11-01']);
+      continue;
+    }
     if(expected.error){expect(row.error,key).toContain(expected.error);continue;}
     expect(row.error,key).toBeUndefined();
     for(const [model,mae] of Object.entries(expected.mae as Record<string,number|null>)){

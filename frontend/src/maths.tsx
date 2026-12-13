@@ -63,6 +63,11 @@ export function ModelFormula({model}:{model:Model}) {
 
 export function Methodology() {
   return <div className="methodology">
+    <Panel title="Пропуски календарной сетки">
+      <p>Перед подтверждением можно проверить линейную интерполяцию, перенос последнего факта, ручное значение или непрерывный диапазон. Индексы a, t и b отсчитываются в периодах календаря.</p>
+      <Formula>{f`\tilde y_t=y_a+\frac{t-a}{b-a}(y_b-y_a),\qquad a<t<b`}</Formula>
+      <p>Историческая проверка использует интерполяцию после появления обоих соседей. До этого момента и вместо ручных оценок используется предыдущий факт. В расчёт точности входят только наблюдавшиеся целевые значения.</p>
+    </Panel>
     <Panel title="Компоненты временного ряда"><p>Временной ряд — последовательность наблюдений, упорядоченных по времени. Тренд описывает долгосрочное направление изменений. Сезонность описывает повторяющиеся колебания с фиксированным периодом. Календарная частота задаёт возможную длину цикла. На странице анализа аддитивная декомпозиция оценивается скользящим средним, а ACF показывает связь ряда с его собственными лагами.</p></Panel>
     <Panel title="Наивная модель"><p>Последнее наблюдение переносится на все будущие периоды. Эта модель служит базой сравнения.</p><ModelFormula model="naive"/></Panel>
     <Panel title="Метод Хольта–Уинтерса"><p>Аддитивная модель добавляет к уровню и тренду повторяющиеся сезонные сдвиги. Для обучения нужны минимум два полных цикла и запас наблюдений для оценки состояний.</p><ModelFormula model="winters"/></Panel>
@@ -163,7 +168,7 @@ function EconomicMath({result,config,busy,onModel}:MathProps){
       <EconomicDiagnostics setup={setup} config={fit} selected={h-1} squared={result.details.sse}/>
     </Panel>
     <Panel title="Одношаговая история основного окна">
-      <Table headers={['Дата','Факт','Прогноз','Остаток']} rows={result.details.states.map(r=>[r.date,r.actual,r.point,r.error])}/>
+      <Table headers={['Дата','Значение','Прогноз','Остаток']} rows={result.details.states.map(r=>[r.date,r.repair?fmt(r.actual)+' · восстановлено':r.actual,r.point,r.error])}/>
     </Panel>
   </>;
 }
@@ -295,7 +300,7 @@ function SmoothingMath({result,config,data,busy,onModel}:MathProps) {
         {d.states.map((r,i)=><option key={i} value={i}>{r.date}</option>)}
       </select></label></div>
       <div className="substitution">
-        <p>Факт: {y}. Прогноз <MetricHelp help={stateHelp['Одношаговый прогноз']}/>: {smooth?carriedLevel+(seasonal?' + ('+s+')':'')+' = ':prior?fmt(prior.actual)+' = ':''}{fitted}.</p>
+        <p>{t.repair?'Восстановлено':'Факт'} · {y}. Прогноз <MetricHelp help={stateHelp['Одношаговый прогноз']}/>: {smooth?carriedLevel+(seasonal?' + ('+s+')':'')+' = ':prior?fmt(prior.actual)+' = ':''}{fitted}.</p>
         {t.error!=null&&<p>Ошибка <MetricHelp help={stateHelp['Ошибка']}/>: {y} − ({fitted}) = {fmt(t.error)}.</p>}
         {smooth&&<>
           <p>Уровень <MetricHelp help={stateHelp['Уровень']}/>: {a} × ({y}{seasonal?' − ('+s+')':''}) + (1 − {a}) × ({carriedLevel}) = {nextLevel}.</p>
@@ -304,8 +309,8 @@ function SmoothingMath({result,config,data,busy,onModel}:MathProps) {
         </>}
       </div>
       <Table help={stateHelp} cellHelp={(i,label)=>stateHelp[label]?modelHelp(result,i)[label]:undefined}
-      headers={['Дата','Факт',...(smooth?['Уровень']:[]),...(trending?['Тренд']:[]),...(seasonal?['Сезонность']:[]),'Одношаговый прогноз','Ошибка']}
-      rows={d.states.map(r=>stateFields.map(key=>r[key]))}/></Panel>
+      headers={['Дата','Значение',...(smooth?['Уровень']:[]),...(trending?['Тренд']:[]),...(seasonal?['Сезонность']:[]),'Одношаговый прогноз','Ошибка']}
+      rows={d.states.map(r=>stateFields.map(key=>key==='actual'&&r.repair?fmt(r[key])+' · восстановлено':r[key]))}/></Panel>
     <Panel title="Бутстрэп остатков"><Formula>{residualFormula}</Formula><Formula>{quantileFormula}</Formula>
       {smooth&&<Formula>{f`y_t^*=\hat y_{t|t-1}^*+\varepsilon_t,\quad
         \ell_t^*=\ell_{t-1}^*+${trending?f`\phi b_{t-1}^*+`:''}\alpha\varepsilon_t

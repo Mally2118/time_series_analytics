@@ -31,8 +31,11 @@ def dispatch(path, p, source, uploaded, progress=None):
             if path != "/validate":
                 return dict(filename=filename, sheets=sheets, sheet=sheet, columns=frame.columns.tolist(),
                             rows=json.loads(frame.head(10).to_json(orient="values", date_format="iso")), count=len(frame))
-            series, offset, period = data.prepare(frame, p["date"], p["value"], p.get("frequency"), p["header"])
-            return dict(data.describe(series, offset, period), name=filename, valueName=p["value"],
+            series, offset, period = data.prepare(frame, p["date"], p["value"], p.get("frequency"), p["header"],True)
+            series,report = data.resolve_gaps(series,offset,p.get("repair") or {})
+            if report:
+                return dict(report=report)
+            return dict(data.describe(series, offset, period), name=filename, valueName=p["value"],repairs=series.attrs.get("repairs",[]),
                         **data.indicator_metadata(p))
         finally:
             if excel:
@@ -46,6 +49,8 @@ def dispatch(path, p, source, uploaded, progress=None):
                     indicator=data.DEMO_INDICATORS.get(key,""))
     if path == "/export":
         from base64 import b64encode
+        if p.get("prepared"):
+            return b64encode(data.prepared_excel(source)).decode("ascii")
         rows = p["forecast"]
         labels = ["Дата", "Точечный прогноз", "Нижняя граница", "Верхняя граница"]
         fields = ["date", "point", "lower", "upper"]
@@ -66,6 +71,7 @@ def dispatch(path, p, source, uploaded, progress=None):
         raise ValueError("Подтвердите загрузку ряда.")
     stats = source["stats"]
     series = pd.Series(source["values"], index=pd.to_datetime(source["dates"], format="mixed"))
+    series.attrs["repairs"] = source.get("repairs",[])
     offset, period = to_offset(stats["freq"]), stats["period"]
     if path == "/forecast-end":
         i,j = engine.history_window(series,p)

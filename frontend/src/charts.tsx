@@ -8,6 +8,15 @@ import { CanvasRenderer } from 'echarts/renderers';
 import { Download } from 'lucide-react';
 import type { Comparison, Dataset, Model, Result, ValidationRow } from './types';
 import { chartNumber as short } from './types';
+import {methods,calendarDate} from './Gaps';
+const repairedName='Восстановлено';
+function restoredMarkers(data:Dataset){
+  const gaps=new Map(data.repairs?.map(g=>[g.date,g.value]));
+  return line(repairedName,data.dates.map(date=>gaps.get(date)??null),{
+    symbol:'diamond',symbolSize:13,showSymbol:true,showAllSymbol:true,z:8,
+    lineStyle:{opacity:0},itemStyle:{color:'#c36117',borderColor:'#fff',borderWidth:1}
+  });
+}
 export const modelColors:Record<Model,string>={naive:'#008581',ses:'#ba394f',holt:'#ba641d',
   damped_holt:'#397531',winters:'#803bba',arima:'#434b59',ensemble:'#9f6319'};
 const modelStyle=(model:Model)=>({id:model,triggerLineEvent:true,itemStyle:{color:modelColors[model]},
@@ -28,7 +37,8 @@ const display = (value:number, full:boolean) => full ? String(value) : short.for
 const escapeTip = (value:string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 
 export function Chart({labels, series, label, zoom = true, legend, calendar, units, validation, band, future, forecastName, controls,
-  tooltipModel, forecastComparison=false}:{
+  tooltipModel, forecastComparison=false,repairs}:{
+  repairs?:Dataset['repairs'];
   labels:(string|number)[];series:object[];label:string;zoom?:boolean;legend?:string[];
   calendar?:string[];units?:string;validation?:Map<string,Map<string,ValidationRow>>;band?:[string,string];
   future?:Result['forecast'];forecastName?:string;controls?:ReactNode;tooltipModel?:string;forecastComparison?:boolean;
@@ -62,6 +72,13 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
         const date=String(items[0]?.axisValue??'');
         const number=(value:number)=>display(value,precision.current);
         const suffix=units?' '+units:'';
+        const repair=repairs?.find(g=>g.date===date);
+        if(repair&&repair.value!=null){
+          const sources=repair.method==='manual'?'Введено пользователем':
+            calendarDate(repair.a)+' · '+number(repair.left)+(repair.method==='linear'?
+              ' → '+calendarDate(repair.b)+' · '+number(repair.right):'');
+          return [calendarDate(date),'Восстановлено · '+number(repair.value)+suffix,methods[repair.method],sources].map(escapeTip).join('<br>');
+        }
         if(forecastComparison){
           const entries=items.flatMap(item=>{
             const row=validation?.get(item.seriesName)?.get(date);
@@ -118,7 +135,7 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
       instance.on('legendselectchanged',onLegend);
       return ()=>{instance.off('legendselectchanged',onLegend);};
     }
-  },[labels,series,zoom,legend,calendar,units,validation,band,future,forecastName,tooltipModel,forecastComparison]);
+  },[labels,series,zoom,legend,calendar,units,validation,band,future,forecastName,tooltipModel,forecastComparison,repairs]);
   useEffect(()=>{
     const instance=chart.current!;
     const mark=(event:unknown)=>{hovered.current=(event as {seriesName?:string}).seriesName??'';};
@@ -248,9 +265,10 @@ export function History({data,result,trend=false,modelName}:{data:Dataset;result
     series.push(line(forecastName,[...beforeBoundary,data.values.at(-1)!,...future.map(row=>row.point)],
       {lineStyle:{color:'#178451',type:'dashed',width:2.5},itemStyle:{color:'#178451'},showSymbol:true,symbolSize:5,z:5}));
   }
-  const legend=['История',...(trend?['Линейный тренд']:[]),
+  if(data.repairs?.length)series.push(restoredMarkers(data));
+  const legend=['История',...(data.repairs?.length?[repairedName]:[]),...(trend?['Линейный тренд']:[]),
     ...(result?[forecastName]:[]),...(mode==='band'?['Интервал']:mode==='lines'?['Нижняя граница','Верхняя граница']:[])];
-  return <Chart labels={labels} calendar={labels} series={series} legend={legend} units={data.units} future={future} forecastName={forecastName}
+  return <Chart labels={labels} calendar={labels} series={series} legend={legend} units={data.units} future={future} forecastName={forecastName} repairs={data.repairs}
     band={mode==='band'?['Нижняя граница','Интервал']:undefined}
     controls={result&&<div className="fields"><label>Режим прогноза<select aria-label="Режим прогноза" value={mode} onChange={e=>setMode(e.target.value)}>
       <option value="point">Точечный прогноз</option><option value="band">Прогноз с интервалом</option>
@@ -279,11 +297,12 @@ export function ValidationChart({data,comparison,names,focus}:{data:Dataset;comp
       {...modelStyle(score.id),connectNulls:false,showSymbol:rolling&&!oneStep,symbolSize:7,...(!rolling||oneStep?{sampling:'minmax'}:{})}));
     if(metric==='point')series.unshift(line('Фактические значения',data.values,
       {sampling:'minmax',markLine:boundary(data.dates[comparison.split])}));
+    if(metric==='point'&&data.repairs?.length)series.push(restoredMarkers(data));
     return series;
   };
   const timeChart=(chosen:typeof scores, metric:'point'|'error'|'absolute',label:string)=>
     <Chart key={metric}
-      calendar={data.dates} labels={data.dates} label={label}
+      calendar={data.dates} labels={data.dates} label={label} repairs={metric==='point'?data.repairs:undefined}
       series={plotted(chosen,metric)} validation={byModel} units={data.units} forecastComparison={metric==='point'}
       tooltipModel={singleTip?names[selection.id]:undefined}/>;
   const errors=selection.validation!.map(r=>r.error);

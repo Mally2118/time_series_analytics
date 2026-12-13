@@ -121,23 +121,42 @@ def parse_date(value):
     return stamp
 
 
-def frequency(index, requested):
+def probable_frequency(index):
+    candidates = []
+    for code in FREQUENCIES:
+        offset = calendar_offset(index,code)
+        if not offset.is_on_offset(index[0]):
+            continue
+        # Count single calendar steps, so February and leap years have equal weight.
+        matches = np.mean(index[:-1]+offset == index[1:])
+        if matches >= .5 and (isinstance(offset,Tick) or all(offset.is_on_offset(t) for t in index)):
+            candidates.append((matches,code))
+    candidates.sort(reverse=True)
+    if not candidates or candidates[0][0] < .65 or (len(candidates)>1 and candidates[0][0]-candidates[1][0]<.1):
+        labels = ", ".join(FREQUENCIES[c] for _,c in candidates)
+        raise ValueError("Частота неоднозначна. Подтвердите её вручную в поле «Частота». " + labels
+                         if candidates else "Нерегулярные интервалы. Проверьте даты или выберите частоту вручную.")
+    return candidates[0][1]
+
+
+def calendar_offset(index, requested):
+    if requested in ("YS","YE","QS","QE"):
+        month = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()[index[0].month-1]
+        requested = f"{requested}-{month}"
+    if requested == "W":
+        requested = "W-" + ("MON","TUE","WED","THU","FRI","SAT","SUN")[index[0].weekday()]
+    return to_offset(requested)
+
+
+def frequency(index, requested, allow_gaps=False):
     if requested and requested not in FREQUENCIES:
         raise ValueError("Выберите частоту из списка.")
-    if requested == "W":
-        requested = "W-" + ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")[index[0].weekday()]
-    inferred = pd.infer_freq(index)
-    code = requested or inferred
-    if code is None:
-        raise ValueError("Частота не определена. Укажите её вручную для проверки календарной сетки.")
-    offset = to_offset(code)
-    if requested in ("YS", "YE", "QS", "QE"):
-        month = index[0].strftime("%b").upper()
-        offset = to_offset(f"{requested}-{month}")
+    inferred = requested or pd.infer_freq(index)
+    offset = calendar_offset(index,inferred or probable_frequency(index))
     start, end = index[[0, -1]]
     if not offset.is_on_offset(start):
         raise ValueError("Первая дата находится вне выбранной календарной сетки.")
-    if isinstance(offset, Tick) and (end.value - start.value) // offset.nanos > 20000:
+    if isinstance(offset, Tick) and (end.value - start.value) // offset.nanos >= MAX_ROWS:
         nanos = offset.nanos
         positions = index.as_unit("ns").asi8 - start.value
         missing_count = int(positions[-1] // nanos + 1 - np.count_nonzero(positions % nanos == 0))
@@ -145,16 +164,22 @@ def frequency(index, requested):
         if missing_count or off_count:
             raise ValueError(f"Пропущено периодов: {missing_count}. Дат вне сетки: {off_count}. Исправьте данные.")
     else:
+        if offset.rule_code=="B" and np.busday_count(start.date(),end.date())>=MAX_ROWS:
+            raise ValueError("Календарная сетка превышает 10 000 периодов.")
         grid = pd.date_range(start, end, freq=offset)
+        if len(grid)>MAX_ROWS:
+            raise ValueError("Календарная сетка превышает 10 000 периодов.")
         missing = grid.difference(index)
         off_grid = index.difference(grid)
-        if len(missing) or len(off_grid):
+        if len(off_grid) or (not inferred and len(index)<.6*len(grid)):
+            raise ValueError(f"Нерегулярный ряд. Дат вне сетки: {len(off_grid)}. Проверьте частоту и даты.")
+        if len(missing) and not allow_gaps:
             raise ValueError(f"Пропущено периодов: {len(missing)} ({', '.join(dates_json(missing[:5]))}). "
                              f"Дат вне сетки: {len(off_grid)}. Исправьте данные или выберите другую частоту.")
     return offset
 
 
-def prepare(frame, date_col, value_col, requested=None, header=1):
+def prepare(frame, date_col, value_col, requested=None, header=1, allow_gaps=False):
     if date_col == value_col or date_col not in frame or value_col not in frame:
         raise ValueError("Выберите два разных столбца с датами и значениями.")
     if len(frame) < 8:
@@ -178,9 +203,77 @@ def prepare(frame, date_col, value_col, requested=None, header=1):
     if issues:
         raise ValueError("Исправьте таблицу: " + "; ".join(issues) + ".")
     series = pd.Series(values.to_numpy(dtype=float), index=pd.DatetimeIndex(dates)).sort_index()
-    offset = frequency(series.index, requested)
+    offset = frequency(series.index, requested, allow_gaps)
     period = SEASONS.get(offset.rule_code.split("-")[0]) if offset.n == 1 else None
     return series, offset, period
+
+
+def resolve_gaps(series,offset,choice):
+    grid = pd.date_range(series.index[0],series.index[-1],freq=offset)
+    if len(grid)==len(series):
+        return series, None
+    aligned = series.reindex(grid)
+    dates = dates_json(grid)
+    known = np.flatnonzero(aligned.notna())
+    gaps = []
+    ranges = []
+    method = choice.get("method","")
+    manual = choice.get("manual",{})
+    first = 0
+    for a,b in zip(known,known[1:]):
+        if b==a+1:
+            continue
+        if a-first+1>=8:
+            ranges.append([dates[first],dates[a]])
+        first = b
+        left,right = float(aligned.iloc[a]),float(aligned.iloc[b])
+        for i in range(a+1,b):
+            value = None
+            if method=="linear":
+                value = left+(i-a)/(b-a)*(right-left)
+            elif method=="forward":
+                value = left
+            elif method=="manual":
+                try:
+                    value = float(str(manual[dates[i]]).replace(",","."))
+                except (KeyError,ValueError):
+                    raise ValueError(f"Укажите значение за {dates[i]}.") from None
+                if not np.isfinite(value) or abs(value)>1e100:
+                    raise ValueError(f"Проверьте значение за {dates[i]}.")
+            gaps.append(dict(date=dates[i],a=dates[a],b=dates[b],left=left,right=right,
+                             step=int(i-a),span=int(b-a),method=method,value=value))
+            if value is not None:
+                aligned.iloc[i] = value
+    if len(grid)-first>=8:
+        ranges.append([dates[first],dates[-1]])
+    report = dict(expected=len(grid),actual=len(series),gaps=gaps,ranges=ranges,
+                  frequency=FREQUENCIES.get(offset.rule_code.split("-")[0],offset.freqstr))
+    if method=="range":
+        start,end = choice.get("start",""),choice.get("end","")
+        if start not in dates or end not in dates or not any(a<=start<=end<=b for a,b in ranges):
+            raise ValueError("Выберите непрерывный диапазон без пропусков.")
+        aligned = aligned.iloc[dates.index(start):dates.index(end)+1]
+        if len(aligned)<8:
+            raise ValueError("В диапазоне нужно минимум 8 наблюдений.")
+        report["range"] = [start,end,len(aligned)]
+    if not choice.get("confirmed") or method not in ("range","linear","forward","manual"):
+        return None,report
+    aligned.attrs["repairs"] = [] if method=="range" else gaps
+    return aligned,None
+
+
+def prepared_excel(source):
+    repairs = {r["date"]:r for r in source.get("repairs",[])}
+    labels = {"linear":"Линейная интерполяция","forward":"Последнее значение","manual":"Вручную"}
+    rows = []
+    for date,value in zip(source["dates"],source["values"]):
+        item = repairs.get(date,{})
+        rows.append([pd.Timestamp(date),value, "Восстановлено" if item else "Факт",
+                     labels.get(item.get("method")),item.get("a"),item.get("left"),item.get("b"),item.get("right")])
+    out = BytesIO()
+    pd.DataFrame(rows,columns=["Дата","Значение","Статус","Метод","Дата слева","Слева","Дата справа","Справа"]).to_excel(
+        out,index=False,engine="openpyxl")
+    return out.getvalue()
 
 
 def describe(series, offset, period):

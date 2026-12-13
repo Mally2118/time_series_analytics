@@ -53,11 +53,11 @@ export function validationHelp(comp:Comparison|null):Help{
   const best=comp?.scores.find(s=>s.id===comp.winner);
   return make('Хронологическая проверка',
     'Последовательная проверка строит прогноз из первых ⌊0,8N⌋ наблюдений и после каждой отсечки получает новый факт. Многошаговая проверка 80/20 строит одну траекторию. Скользящая проверка берёт до шести отсечений. Подбор окна заканчивается до внешней проверки.',
-    f`e_{j,h}=y_{T_j+h}-\hat y_{T_j+h|T_j},\qquad \mathrm{MAE}=\frac{\sum_{j=1}^K\sum_{h=1}^H |e_{j,h}|}{KH}`,
+    f`e_{j,h}=y_{T_j+h}-\hat y_{T_j+h|T_j},\qquad \mathrm{MAE}=\frac{\sum_{(j,h)\in A}|e_{j,h}|}{|A|}`,
     best?.mae,[['K','Точек отсечения',k],['H','Горизонт проверки',h],['Σ|e|','Сумма по лучшей модели',best?.absolute_sum]],
-    {substitution:k&&h&&best?f`\frac{${n(best.absolute_sum)}}{${k}\cdot${h}}=${n(best.mae)}`:undefined,
+    {substitution:k&&h&&best?f`\frac{${n(best.absolute_sum)}}{${best.validation?.length}}=${n(best.mae)}`:undefined,
       source:comp?'Точки отсечения '+comp.origins?.join(', '):undefined,
-      limit:'При перекрытии прогнозных окон даты могут повторяться. Каждая пара отсечение–шаг имеет одинаковый вес. MAE по горизонту усредняет ошибки одного шага по K отсечениям.'});
+      limit:'A включает пары отсечение–шаг с исходным фактом. Восстановленные даты исключаются из числителя и знаменателя. До появления правой границы пропуска в обучении доступен только предыдущий факт.'});
 }
 
 export function forecastHelp(r:Result,i=0):Record<string,Help>{

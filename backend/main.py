@@ -74,6 +74,7 @@ async def validation_error(_request, _exc):
 
 
 class Selection(BaseModel):
+    repair: dict | None = None
     sheet: str | None = None
     date: str = Field(max_length=1024)
     value: str = Field(max_length=1024)
@@ -172,9 +173,12 @@ def get_preview(request: Request, response: Response, sheet: str):
 
 
 def set_series(record, frame, selection, name):
-    series, offset, period = data.prepare(frame, selection.date, selection.value, selection.frequency)
+    series, offset, period = data.prepare(frame, selection.date, selection.value, selection.frequency,allow_gaps=True)
+    series,report = data.resolve_gaps(series,offset,selection.repair or {})
+    if report:
+        return dict(report=report)
     analysis = {**data.describe(series, offset, period), "name": name, "valueName": selection.value,
-                **data.indicator_metadata(selection.model_dump())}
+                "repairs":series.attrs.get("repairs",[]), **data.indicator_metadata(selection.model_dump())}
     record.update(dataset=(series, offset, period), analysis=analysis, results={})
     record.pop("comparison", None)
     return analysis
@@ -204,6 +208,14 @@ def demo(key: str, request: Request, response: Response):
 def analysis(request: Request, response: Response):
     with session(request, response) as record:
         return require(record, "analysis", "Сначала подтвердите загрузку ряда.")
+
+
+@app.get("/api/prepared.xlsx")
+def prepared(request: Request, response: Response):
+    with session(request,response) as record:
+        payload = data.prepared_excel(require(record,"analysis","Подтвердите загрузку ряда."))
+        return Response(payload,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition":"attachment; filename=prepared.xlsx"})
 
 
 @contextmanager

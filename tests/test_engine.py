@@ -126,7 +126,7 @@ def test_date_formats_and_frequencies(labels, expected, period):
 
 def test_bad_dates_values_duplicates_and_grid():
     frame = pd.DataFrame({"d":pd.date_range("2023-01-01",periods=9,freq="MS").astype(str),"y":range(9)})
-    with pytest.raises(ValueError,match="Частота не определена"):
+    with pytest.raises(ValueError,match="2023-03-01"):
         data.prepare(frame.drop(2),"d","y")
     with pytest.raises(ValueError,match="2023-03-01"):
         data.prepare(frame.drop(2),"d","y","MS")

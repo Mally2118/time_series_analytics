@@ -61,7 +61,7 @@ export async function browserApi(url:string,init?:RequestInit){
     if(!upload)throw new Error('Загрузите файл.');
     const value=await request(path,{header:1,...params,...body,
       ...(params.header?{header:Number(params.header)}:{}),filename:upload.name},await upload.arrayBuffer());
-    if(path==='/validate')restoreClient(value as Dataset,null);
+    if(path==='/validate'&&!(value as {report?:unknown}).report)restoreClient(value as Dataset,null);
     return value;
   }
   if(path.startsWith('/demo/')){
@@ -94,12 +94,12 @@ export async function browserApi(url:string,init?:RequestInit){
   return request(path,{...params,...body});
 }
 
-export async function downloadResult(result:Result,kind:string){
-  const encoded=await request('/export',{forecast:result.forecast,kind}) as string;
+export async function downloadResult(result:Result|null,kind:string){
+  const encoded=await request('/export',{forecast:result?.forecast,prepared:!result,kind}) as string;
   const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
   const url=URL.createObjectURL(new Blob([bytes]));
   const link=document.createElement('a');
-  link.href=url;link.download='forecast.'+kind;link.click();
+  link.href=url;link.download=(result?'forecast.':'prepared.')+kind;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 

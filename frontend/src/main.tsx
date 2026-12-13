@@ -14,7 +14,9 @@ import { MetricHelp } from './MetricHelp';
 import { seriesHelp } from './metricDefinitions';
 import { forecastHelp, intervalSettings, residualHelp, sampleHelp, scoreHelp, validationHelp } from './modelHelp';
 
-import { browserMode, cancelClient, clearClient, progressEvent, restoreClient } from './client';
+import { browserMode, cancelClient, clearClient, downloadResult, progressEvent, restoreClient } from './client';
+import { GapReview,methods,repairHelp } from './Gaps';
+import type { GapReport,Repair } from './types';
 import { loadState, saveState } from './storage';
 
 const pages = [
@@ -47,6 +49,7 @@ function App(){
   const [config,setConfig]=useState<Config|null>(null);
   const [data,setData]=useState<Dataset|null>(null);
   const [preview,setPreview]=useState<Preview|null>(null);
+  const [report,setReport]=useState<GapReport|null>(null);
   const [date,setDate]=useState('');
   const [value,setValue]=useState('');
   const [frequency,setFrequency]=useState('');
@@ -142,6 +145,7 @@ function App(){
     accept(await api<Dataset>('/demo/'+key,post()));go('overview');
   });
   const displayPreview=(next:Preview)=>{
+    setReport(null);
     setPreview(next);setDate(next.columns[0]??'');setValue(next.columns[1]??'');setFrequency('');
   };
   const upload=(file?:File)=>{
@@ -153,11 +157,13 @@ function App(){
       setHeader(1);setUnits('');setIndicator('');setLower('');setUpper('');
     });
   };
-  const confirm=(event:FormEvent)=>{
-    event.preventDefault();
+  const validate=(repair?:Repair)=>{
     void run('Проверка календарной сетки…',async()=>{
-      accept(await api<Dataset>('/validate',post({sheet:preview!.sheet,date,value,frequency:frequency||null,header,
-        units,indicator,lowerBound:lower===''?null:Number(lower),upperBound:upper===''?null:Number(upper)})));
+      const validated=await api<Dataset|{report:GapReport}>('/validate',post({sheet:preview!.sheet,date,value,frequency:frequency||null,header,
+        units,indicator,repair,lowerBound:lower===''?null:Number(lower),upperBound:upper===''?null:Number(upper)}));
+      if('report' in validated){setReport(validated.report);return;}
+      accept(validated);
+      setReport(null);
       go('analysis');
     });
   };
@@ -265,8 +271,8 @@ function App(){
         </div>
       </Panel>
       {preview&&<Panel title={preview.filename} extra={<span className="muted">{preview.count} строк</span>}>
-        <form onSubmit={confirm}>
-          <div className="fields">
+        <form onSubmit={event=>{event.preventDefault();if(!report)validate();}}>
+          <div className="fields" onChange={()=>setReport(null)}>
             {browserMode&&<label>Строка заголовков<input type="number" min={1} max={10000} defaultValue={header} key={preview.filename}
               onBlur={e=>{const row=e.target.valueAsNumber;if(Number.isInteger(row)&&row>0&&row<=10000&&row!==header)
                 void run('Чтение заголовков…',async()=>{
@@ -290,8 +296,10 @@ function App(){
           {preview.issue?<p role="alert">{preview.issue} Проверьте лист и строку заголовков.</p>:<Table headers={preview.columns} rows={preview.rows}/>}
           <p className="muted">Укажите, например, «2015 = 100», «% к предыдущему месяцу» или «% к тому же месяцу прошлого года».
             Отрицательный темп изменения цен может означать дефляцию. Границы используются для предупреждений.</p>
-          <p className="muted">Наблюдения будут отсортированы по дате. При пропусках, дубликатах или ошибочных значениях потребуется исправить файл.</p>
-          <button className="primary" disabled={!!busy||!!preview.issue||date===value}>Подтвердить загрузку</button>
+          {report?<GapReview report={report} submit={validate} busy={!!busy} cancel={()=>{setReport(null);setPreview(null);setError('');}}/>:<>
+            <p className="muted">Проверим порядок дат и календарную сетку. При пропусках можно выбрать способ восстановления и проверить результат.</p>
+            <button className="primary" disabled={!!busy||!!preview.issue||date===value}>Подтвердить загрузку</button>
+          </>}
         </form>
       </Panel>}
       <Panel title="Демонстрационные данные"><div className="demos">{demoButtons}</div></Panel>
@@ -304,7 +312,12 @@ function App(){
     const active=scoped(comparison??result?.comparison);
     const seriesExplanations=seriesHelp(active);
     const s=active.stats;
-    content=<><SeriesMetrics data={active}/><button className="primary" onClick={()=>go('forecast')}>Перейти к автоматическому прогнозу</button>
+    content=<><SeriesMetrics data={active}/>
+      {!!data.repairs?.length&&<p className="notice">Восстановлено наблюдений · {data.repairs.length}. Метод · {methods[data.repairs[0].method]}
+        <MetricHelp help={repairHelp(data.repairs[0])}/>. Описательные показатели включают восстановленные точки. Точность оценивается по исходным фактам.</p>}
+      <div className="actions"><button className="primary" onClick={()=>go('forecast')}>Перейти к автоматическому прогнозу</button>
+      {browserMode?<button disabled={!!busy} onClick={()=>void run('Подготовка Excel…',()=>downloadResult(null,'xlsx'))}>Скачать подготовленный ряд в Excel</button>:
+        <a className="button" href="/api/prepared.xlsx" download>Скачать подготовленный ряд в Excel</a>}</div>
       <Panel title="Описательная статистика"><Metrics help={{...seriesExplanations,'Календарная сетка':seriesExplanations['Частота']}} items={[[ 'Среднее',s.mean],['Медиана',s.median],['Минимум',s.min],
         ['Максимум',s.max],['Стандартное отклонение',s.std],['Выборочная дисперсия',s.variance],
         ['Абсолютное изменение',s.change],['Относительное изменение',s.relative==null?null:fmt(s.relative)+'%'],
