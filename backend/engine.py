@@ -439,8 +439,12 @@ def evaluate(series, period, mode="holdout", horizon=None, progress=None, model_
     values = series.to_numpy()
     dates = dates_json(series.index)
     if origins_override is None:
+        modern = economics is not None
+        available = len(values)-start if modern else len(values)
         origins,steps,seasonal_min,warnings = validation_plan(
-            len(values),period,mode,(horizon or 1) if mode in ("rolling","walk") else horizon,economics is not None)
+            available,period,mode,(horizon or 1) if mode in ("rolling","walk") else horizon,modern)
+        if modern:
+            origins = [end+start for end in origins]
     else:
         origins,steps = origins_override,horizon
         seasonal_min,warnings = max(2*period,period+5) if period else None,[]
@@ -669,20 +673,23 @@ def compare_window(series, offset, period, params, cached=None, progress=None, e
         window = None
     requested = params.get("horizon")
     if economics is not None and params.get("model") == "auto" and requested:
+        count = end-start
+        available = count-max(6,count//2)
         if requested == 1:
             mode,horizon = "walk",1
-        elif end - max(6,end//2,start+6) >= 3:
-            mode,horizon = "rolling",min(requested,end-max(6,end//2,start+6)-1)
+        elif available >= 3:
+            mode,horizon = "rolling",min(requested,available-1)
     if window not in (None,"auto") and (type(window) is not int or not 6 <= window <= 10000):
         raise ValueError("Размер скользящего окна должен быть от 6 до 10000 наблюдений.")
     if type(window) is int:
-        origins,_,_,_ = validation_plan(end,period,mode,horizon,economics is not None)
-        if origins[0]-start < window:
+        modern = economics is not None
+        origins,_,_,_ = validation_plan(end-start if modern else end,period,mode,horizon,modern)
+        if origins[0]-(0 if modern else start) < window:
             raise ValueError("До первого отсечения меньше наблюдений, чем в выбранном окне.")
     ensemble = economics is None and bool(params.get("ensemble") or params.get("model")=="ensemble")
     key = [mode,horizon,start,end,window,ensemble]
     if economics is not None:
-        key.append("economy-v1")
+        key.append("economy-v2")
     if cached and cached.get("key") == key:
         return cached,series.iloc[start:end]
     selected = series.iloc[start:end]

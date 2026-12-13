@@ -89,9 +89,10 @@ function App(){
           const {data}=saved;
           const settings=saved.version===3?saved.settings:{...saved.settings,
             model:'auto' as const,validationMode:'walk' as const,validationHorizon:null,learningWindow:'auto' as const};
-          const comparison=saved.version===3?saved.comparison:null;
-          const result=saved.version===3?saved.result:null;
-          const audit=saved.version===3?saved.audit:null;
+          const current=(comp?:Comparison|null)=>comp?.key?.[6]==='economy-v2';
+          const comparison=current(saved.comparison)?saved.comparison:null;
+          const result=current(saved.result?.comparison)?saved.result:null;
+          const audit=current(saved.audit?.comparison)?saved.audit:null;
           restoreClient(data,comparison,result,audit);
           setData(data);setComparison(comparison);setResult(result);setAudit(audit);setSettings(settings);
           setHorizonPreset(settings.horizon===Math.max(1,Math.floor(data.stats.count/5))?'default':'custom');
@@ -232,7 +233,7 @@ function App(){
     {settings.trainingPreset!=='custom'&&<label>Фиксированная длина окна<input type="number" min={6} max={10000}
       placeholder="По настройке обучения" value={typeof settings.learningWindow==='number'?settings.learningWindow:''}
       onChange={e=>setSettings({...settings,learningWindow:e.target.value?e.target.valueAsNumber:'auto'})}/></label>}
-    <p className="muted small">Недавняя история учитывает смену режима ценой меньшей выборки. При общем конце истории проверочные даты сохраняются.</p>
+    <p className="muted small">Недавняя история учитывает смену режима ценой меньшей выборки. В пределах выбранного диапазона модели проверяются на общих датах.</p>
   </>;
   let content:ReactNode;
   if(page==='overview'){

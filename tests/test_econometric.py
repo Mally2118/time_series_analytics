@@ -65,6 +65,15 @@ def test_indicator_controls_log_and_index_forecast_is_consistent():
     assert rates[12]["point"]==pytest.approx(100*(rows[12]["point"]/rows[0]["point"]-1))
 
 
+def test_custom_calendar_range_has_its_own_chronological_split():
+    series,offset,period = monthly_demo("hicp")
+    params = dict(trainingPreset="custom",trainingFrom="2024-01-01",trainingTo="2025-12-01")
+    comp,selected = engine.compare_window(series,offset,period,params,economics={})
+    assert len(selected)==24 and comp["split"]==19
+    expected = data.dates_json(selected.index[19:])
+    assert [row["date"] for row in comp["scores"][0]["validation"]]==expected
+
+
 def test_joint_window_interval_and_matched_automatic_forecast_horizon():
     series,offset,period = monthly_demo("hicp")
     comp,selected = engine.compare_window(series,offset,period,dict(model="auto",horizon=12),economics={})
