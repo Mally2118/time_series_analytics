@@ -86,7 +86,9 @@ function App(){
       loadState().then(saved=>{
         if(saved){
           const {data}=saved;
-          const settings={...saved.settings,model:String(saved.settings.model)==='damped_winters'?'auto' as const:saved.settings.model};
+          const settings={...saved.settings,
+            validationHorizon:saved.version!==2&&saved.settings.validationMode!=='rolling'?null:saved.settings.validationHorizon,
+            model:String(saved.settings.model)==='damped_winters'?'auto' as const:saved.settings.model};
           const comparison=saved.comparison?.key?saved.comparison:null;
           const result=saved.result?.comparison.key?saved.result:null;
           const audit=saved.audit?.comparison.key?saved.audit:null;
@@ -115,7 +117,7 @@ function App(){
     return ()=>{window.removeEventListener('hashchange',sync);window.removeEventListener(progressEvent,report);};
   },[]);
   useEffect(()=>{
-    if(browserMode&&ready)void saveState(data?{data,comparison,result,audit,settings}:null).catch(e=>setError(String(e)));
+    if(browserMode&&ready)void saveState(data?{version:2,data,comparison,result,audit,settings}:null).catch(e=>setError(String(e)));
   },[ready,data,comparison,result,audit,settings]);
   const go=(next:Page)=>{
     if(next!==page){location.hash=next;setPage(next);setError('');window.scrollTo(0,0);}
