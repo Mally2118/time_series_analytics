@@ -1,4 +1,4 @@
-export type Model = 'naive' | 'holt' | 'winters' | 'ses' | 'damped_holt' | 'arima';
+export type Model = 'naive' | 'holt' | 'winters' | 'ses' | 'damped_holt' | 'arima' | 'ensemble';
 export type Cell = string | number | null;
 export type Row = Record<string, Cell>;
 export type Config = { frequencies: Record<string,string>; models: Record<Model,string>; maxHorizon:number; demos:{id:string;name:string}[] };
@@ -13,19 +13,25 @@ export type Dataset = {
   explanation?:Record<string,number>;
 };
 export type ForecastRow = {date:string;point:number;lower:number;upper:number};
-export type ValidationRow = {date:string;actual:number;point:number;error:number;absolute:number;square:number;origin?:string;step?:number};
+export type ValidationRow = {date:string;actual:number;point:number;error:number;absolute:number;square:number;origin?:string;step?:number;last?:number;direction?:boolean};
 export type ValidationFit = Pick<Details,'params'|'initial'|'final'|'sse'|'optimization'> & {origin:string;train:number};
 export type Score = {id:Model;excluded?:string;mae?:number;mse?:number;rmse?:number;mape?:number|null;skill?:number|null;
+  da?:number;horizon_da?:number[];window?:number|null;window_candidates?:{window:number|null;mae:number;horizon:number}[];refits?:number;
+  bias?:number;lag1?:(number|null)[];large_mae?:number|null;large_count?:number;large_threshold?:number;
   absolute_sum?:number;square_sum?:number;relative_sum?:number|null;validation?:ValidationRow[];
   horizon_mae?:number[];fits?:ValidationFit[];warnings?:string[]};
-export type Comparison = { split:number; scores:Score[]; winner:Model; mode?:'holdout'|'rolling';
-  horizon?:number; origins?:string[]; warnings?:string[];key?:[string,number|null,number,number];
+export type Member = {id:Model;weight:number;window:number|null};
+export type Comparison = { split:number; scores:Score[]; winner:Model; mode?:'holdout'|'rolling'|'walk';
+  horizon?:number; origins?:string[]; warnings?:string[];key?:[string,number|null,number,number,(number|'auto'|null)?,boolean?];
+  ensemble?:Score & {weights?:Member[];calibration?:{origins:number;horizon:number;end:string}};
   training?:{start:string;end:string;count:number;excluded:number;preset:string};analysis?:Partial<Dataset> };
-export type ValidationSettings = {validationMode?:'holdout'|'rolling'; validationHorizon?:number|null;
+export type ValidationSettings = {validationMode?:'holdout'|'rolling'|'walk'; validationHorizon?:number|null;
+  learningWindow?:number|'auto'|null;ensemble?:boolean;
   trainingPreset?:string;trainingFrom?:string;trainingTo?:string};
 export type Settings = ValidationSettings & {horizon:number; confidence:number; model:Model|'auto'; seed:number;
   residualWindow?:string;residualFrom?:string;residualTo?:string};
 export type Details = {
+  ensemble?:{members:(Member & {points:number[]})[]; count:number;start:string;end:string};
   arima?:{order:number[];ar:number[];ma:number[];mean:number|null;aic:number;llf:number;k:number;scale:number;center:number;
     adf:{d:number;p:number[];statistic:number[]}[];candidates:{p:number;q:number;aic:number|null}[]} | null;
   standard_errors?:number[];

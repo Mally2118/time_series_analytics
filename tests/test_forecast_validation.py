@@ -6,6 +6,58 @@ from backend import data, engine
 from tests.reference_browser import cases
 
 
+@pytest.mark.parametrize("name", ["naive","ses","holt","damped_holt","winters","arima"])
+def test_walk_updates_causally(name):
+    dates = pd.date_range("2020",periods=60,freq="MS")
+    t = np.arange(len(dates))
+    values = 50+.2*t+3*np.cos(t*np.pi/6)+np.random.default_rng(42).normal(size=len(t))
+    origins = [42,43,44]
+    points, estimates = engine.history_grid(name,values,0,origins,3,12,adaptive=True)
+    assert len(estimates)==1
+    assert points[0] == pytest.approx(engine.fit(name,values[:42],12).point(3))
+    base = estimates[0][2]
+    if isinstance(base,engine.ArimaFit):
+        replay = base.model.append([(values[42]-base.center)/base.scale],refit=False)
+        expected = np.asarray(replay.forecast(3))*base.scale+base.center
+    else:
+        innovation = np.zeros((4,1))
+        innovation[0,0] = values[42]-points[0,0]
+        expected = base.simulations(innovation)[1:,0]
+    assert points[1] == pytest.approx(expected)
+    changed = values.copy()
+    changed[42:] += 50
+    counterfactual,_ = engine.history_grid(name,changed,0,origins,3,12,adaptive=True)
+    assert counterfactual[0] == pytest.approx(points[0])
+    direct,_ = engine.history_grid(name,values,0,origins,3,12,window=36,adaptive=True)
+    assert direct.shape == points.shape and np.isfinite(direct).all()
+
+
+def test_da_zero_rule_and_ensemble_constraints():
+    values = np.array([4.,4.,6.,4.])
+    result = engine.evaluate_predictions(values[1:],np.array([4,4,8]),values,list("abcd"),[1,2,3],1)
+    assert result["da"] == pytest.approx(100/3)
+    assert [r["direction"] for r in result["validation"]] == [True,False,False]
+    matrix = np.array([[0,4], [4,0], [0,8]],dtype=float)
+    weights = engine.ensemble_weights(matrix,matrix @ np.array([.25,.75]))
+    assert weights == pytest.approx([.25,.75])
+
+
+def test_ensemble_external_targets_and_final_joint_interval():
+    dates = pd.date_range("2020",periods=72,freq="MS")
+    values = 40+np.sin(np.arange(72)/4)*3+np.random.default_rng(63).normal(size=72)
+    series = pd.Series(values,index=dates)
+    comp = engine.evaluate(series,12,"walk",3,ensemble=True)
+    combined = comp["ensemble"]
+    assert comp["winner"] != "ensemble" and combined["weights"]
+    assert sum(x["weight"] for x in combined["weights"]) == pytest.approx(1)
+    assert combined["calibration"]["end"] < combined["validation"][0]["date"]
+    result, paths = engine.forecast(series,dates.freq,12,comp,3,.95,"ensemble")
+    assert paths is None and result["details"]["ensemble"]["count"]>=8
+    for i,row in enumerate(result["forecast"]):
+        assert row["point"] == pytest.approx(sum(m["weight"]*m["points"][i] for m in result["details"]["ensemble"]["members"]))
+        assert row["lower"] <= row["upper"]
+
+
 def test_arima_budget_aic_and_prediction_interval():
     values = np.random.default_rng(42).normal(size=48).cumsum()
     dates = pd.date_range("2020", periods=len(values), freq="MS")

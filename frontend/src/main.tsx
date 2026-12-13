@@ -33,6 +33,7 @@ const indicators=['Абсолютное значение','Индекс','Тем
 const validationParams=(settings:Settings)=>{
   const validationMode=settings.validationMode??'holdout';
   return {validationMode,validationHorizon:settings.validationHorizon??null,
+    learningWindow:settings.learningWindow??null,ensemble:Boolean(settings.ensemble||settings.model==='ensemble'),
     trainingPreset:settings.trainingPreset??'all',trainingFrom:settings.trainingFrom??'',trainingTo:settings.trainingTo??''};
 };
 const forecastParams=(s:Settings)=>({
@@ -89,9 +90,9 @@ function App(){
           const settings={...saved.settings,
             validationHorizon:saved.version!==2&&saved.settings.validationMode!=='rolling'?null:saved.settings.validationHorizon,
             model:String(saved.settings.model)==='damped_winters'?'auto' as const:saved.settings.model};
-          const comparison=saved.comparison?.key?saved.comparison:null;
-          const result=saved.result?.comparison.key?saved.result:null;
-          const audit=saved.audit?.comparison.key?saved.audit:null;
+          const comparison=(saved.comparison?.key?.length??0)>=6?saved.comparison:null;
+          const result=(saved.result?.comparison.key?.length??0)>=6?saved.result:null;
+          const audit=(saved.audit?.comparison.key?.length??0)>=6?saved.audit:null;
           restoreClient(data,comparison,result,audit);
           setData(data);setComparison(comparison);setResult(result);setAudit(audit);setSettings(settings);
           setHorizonPreset(settings.horizon===Math.max(1,Math.floor(data.stats.count/5))?'default':'custom');
@@ -99,6 +100,7 @@ function App(){
             residualWindow:result.details.residual_sample?.source,
             residualFrom:result.details.residual_sample?.requestedStart,residualTo:result.details.residual_sample?.requestedEnd,
             validationMode:result.comparison.mode,validationHorizon:result.comparison.key?.[1],
+            learningWindow:result.comparison.key?.[4],ensemble:result.comparison.key?.[5],
             trainingPreset:result.comparison.training?.preset,
             trainingFrom:result.comparison.training?.preset==='custom'?result.comparison.training.start:undefined,
             trainingTo:result.comparison.training?.preset==='custom'?result.comparison.training.end:undefined});
@@ -106,7 +108,7 @@ function App(){
       }).catch(e=>setError(String(e))).finally(()=>setReady(true));
     }
     if(browserMode)setBusy('Загрузка вычислительного модуля…');
-    api<Config>('/config').then(setConfig).catch(e=>setError(e.message)).finally(()=>{if(!lock.current)setBusy('');});
+    api<Config>('/config').then(c=>setConfig({...c,models:{...c.models,ensemble:'Ансамбль'}})).catch(e=>setError(e.message)).finally(()=>{if(!lock.current)setBusy('');});
     const sync=()=>{setPage(currentPage());setError('');};
     const report=(event:Event)=>{
       const {step,total,model}=(event as CustomEvent).detail;
@@ -187,12 +189,13 @@ function App(){
   });
   const forecastExplanations=result?forecastHelp(result,Math.min(forecastStep,result.forecast.length-1)):{};
   const residualExplanations=result?residualHelp(result):null;
-  const resultScore=result?.comparison.scores.find(s=>s.id===result.model);
+  const resultScore=result?.model==='ensemble'?result.comparison.ensemble:result?.comparison.scores.find(s=>s.id===result.model);
   const ranked=(comparison?.scores??[]).filter(s=>!s.excluded).sort((a,b)=>a.mae!-b.mae!);
+  const inspected=ranked.find(s=>s.id===focus)??ranked[0];
   const scoped=(comp?:Comparison|null)=>({...data!,...comp?.analysis});
   const sampleExplanations=data?sampleHelp(data,comparison?.split,result?.horizon):null;
   const settingsExplanations=intervalSettings(settings.confidence,settings.seed);
-  const keys={'MAE':'mae','RMSE':'rmse','MAPE, %':'mape','Преимущество к наивной':'skill'} as const;
+  const keys={'MAE':'mae','RMSE':'rmse','MAPE, %':'mape','Преимущество к наивной':'skill','DA, %':'da'} as const;
   const comparisonMetric=(label:string,i?:number)=>{
     const key=keys[label as keyof typeof keys];
     if(key)return scoreHelp(key,i==null?undefined:ranked[i],comparison?.scores.find(s=>s.id==='naive'));
@@ -203,15 +206,29 @@ function App(){
         onChange={e=>{const validationMode=e.target.value as Settings['validationMode'];setSettings({...settings,validationMode,
           validationHorizon:validationMode==='rolling'&&data?.stats.period===12&&data.stats.count>=32?12:null});}}>
         <option value="holdout">Обычная проверка 80/20</option><option value="rolling">Скользящая проверка</option>
+        <option value="walk">Адаптивная историческая проверка</option>
       </select>
     </label>
     <label>Горизонт проверки<select value={settings.validationHorizon==null?'default':[1,3,6,12,24].includes(settings.validationHorizon)?String(settings.validationHorizon):'custom'}
       onChange={e=>setSettings({...settings,validationHorizon:e.target.value==='default'?null:e.target.value==='custom'?2:Number(e.target.value)})}>
-      <option value="default">{settings.validationMode==='rolling'?'1 период':'Весь проверочный отрезок'}</option>
+      <option value="default">{settings.validationMode==='holdout'||!settings.validationMode?'Весь проверочный отрезок':'1 период'}</option>
       {[1,3,6,12,24].map(h=><option key={h} value={h}>{h}{h===12&&data?.stats.period===12?' · рекомендуется для месячного ряда':''}</option>)}
       <option value="custom">Пользовательский</option></select></label>
     <label>Горизонт валидации, периодов<input type="number" min={1} max={config?.maxHorizon}
       value={settings.validationHorizon??''} onChange={e=>setSettings({...settings,validationHorizon:e.target.value===''?null:e.target.valueAsNumber})}/></label>
+    <label>Обучающее окно<select value={settings.learningWindow==null?'expanding':settings.learningWindow==='auto'?'auto':
+      [24,36,60,120].includes(settings.learningWindow)?String(settings.learningWindow):'custom'}
+      onChange={e=>setSettings({...settings,learningWindow:e.target.value==='expanding'?null:e.target.value==='auto'?'auto':
+        e.target.value==='custom'?30:Number(e.target.value)})}>
+      <option value="expanding">Расширяющееся</option><option value="auto">Подбор по внутренней MAE</option>
+      {[24,36,60,120].map(size=><option key={size} value={size}>Последние {size} наблюдений</option>)}
+      <option value="custom">Пользовательская длина</option>
+    </select></label>
+    {typeof settings.learningWindow==='number'&&<label>Длина окна<input type="number" min={6} max={10000} required
+      value={Number.isNaN(settings.learningWindow)?'':settings.learningWindow}
+      onChange={e=>setSettings({...settings,learningWindow:e.target.valueAsNumber})}/></label>}
+    <label><span>Проверить ансамбль <input type="checkbox" checked={!!settings.ensemble||settings.model==='ensemble'}
+      disabled={settings.model==='ensemble'} onChange={e=>setSettings({...settings,ensemble:e.target.checked})}/></span></label>
     <label>История обучения<select value={settings.trainingPreset??'all'} onChange={e=>setSettings({...settings,trainingPreset:e.target.value})}>
       <option value="all">Весь доступный ряд</option>
       {[3,5,10].map(years=><option key={years} value={years}>Последние {years} лет</option>)}
@@ -332,7 +349,8 @@ function App(){
         <label><span>Горизонт, периодов <MetricHelp help={sampleHelp(data,undefined,Number.isFinite(settings.horizon)?settings.horizon:undefined).horizon}/></span><input aria-label="Горизонт, периодов" type="number" min={1} max={config.maxHorizon} required value={Number.isNaN(settings.horizon)?'':settings.horizon}
           onChange={e=>{setHorizonPreset('custom');setSettings({...settings,horizon:e.target.valueAsNumber});}}/></label>
         <label>Модель<select aria-label="Модель" value={settings.model} onChange={e=>setSettings({...settings,model:e.target.value as Settings['model']})}>
-          <option value="auto">Автоматически по MAE</option>{Object.entries(config.models).map(([key,name])=><option key={key} value={key}>{name}</option>)}</select></label>
+          <option value="auto">Автоматически по MAE</option>{Object.entries(config.models).filter(([id])=>id!=='ensemble').map(([key,name])=><option key={key} value={key}>{name}</option>)}
+          <optgroup label="Дополнительный прогноз"><option value="ensemble">Ансамбль</option></optgroup></select></label>
       </div>
       <details><summary>Дополнительные настройки</summary><div className="fields">{validationFields}
         <label><span>Уровень интервала <MetricHelp help={settingsExplanations['Уровень интервала']}/></span><select aria-label="Уровень интервала" value={settings.confidence} onChange={e=>setSettings({...settings,confidence:Number(e.target.value)})}>
@@ -357,12 +375,14 @@ function App(){
       <Panel title={'Прогноз · '+config.models[result.model]} help={forecastExplanations['Модель']} extra={<span className="small muted">MAE <MetricHelp help={scoreHelp('mae',resultScore)}/> {fmt(result.mae)} · {result.horizon} периодов <MetricHelp help={sampleExplanations?.horizon}/></span>}>
         <p>{result.reason}</p><p>Горизонт проверки <MetricHelp help={validationHelp(result.comparison)}/> {result.comparison.horizon} периодов.
           Будущий прогноз · {result.forecast[0].date} — {result.forecast.at(-1)!.date}. Интервал <MetricHelp help={forecastExplanations['Уровень интервала']}/> {Math.round(result.confidence*100)}%.</p>
-        <p className="muted">Валидация оценивает историческое качество. Будущая точность может отличаться.</p>
+        <p className="muted">Валидация оценивает историческое качество. Одномерный ряд даёт ограниченную информацию о будущих неожиданных экономических событиях.</p>
         {!!(result.warnings?.length||result.comparison.warnings?.length)&&<ul className="notice">
           {[...(result.warnings??[]),...(result.comparison.warnings??[])].map(w=><li key={w}>{w}</li>)}</ul>}
         {result.comparison.training&&<p>История · {result.comparison.training.start} — {result.comparison.training.end} · {result.comparison.training.count} наблюдений · исключено {result.comparison.training.excluded}.</p>}
-        <Metrics items={[[ 'RMSE',resultScore?.rmse],['MAPE, %',resultScore?.mape],['Преимущество к наивной',resultScore?.skill]]}
+        {!!result.details.states.length&&<p>Итоговое обучение · {result.details.states.length} наблюдений с {result.details.states[0].date}.</p>}
+        <Metrics items={[[ 'RMSE',resultScore?.rmse],['MAPE, %',resultScore?.mape],['DA, %',resultScore?.da],['Преимущество к наивной',resultScore?.skill]]}
           help={{RMSE:scoreHelp('rmse',resultScore),'MAPE, %':scoreHelp('mape',resultScore),
+            'DA, %':scoreHelp('da',resultScore),
             'Преимущество к наивной':scoreHelp('skill',resultScore,result.comparison.scores.find(s=>s.id==='naive'))}}/>
         <History data={scoped(result.comparison)} result={result} modelName={config.models[result.model]}/>
         <label>Будущий период <select value={forecastStep} onChange={e=>setForecastStep(Number(e.target.value))}>
@@ -388,18 +408,35 @@ function App(){
     }}><details><summary>Дополнительные настройки</summary><div className="fields">{validationFields}</div></details>
       <button className="primary" disabled={!!busy}>Сравнить модели</button></form></Panel>
       {comparison&&<><Panel title="Проверочная выборка" extra={<span className="small muted">Отбор по MAE</span>}>
-      <p>{comparison.mode==='rolling'?'Скользящая проверка':'Проверка 80/20'} <MetricHelp help={validationHelp(comparison)}/> ·
+      <p>{comparison.mode==='walk'?'Адаптивная историческая проверка':comparison.mode==='rolling'?'Скользящая проверка':'Проверка 80/20'} <MetricHelp help={validationHelp(comparison)}/> ·
         отсечений {comparison.origins?.length??1} · шагов на точку {comparison.horizon} · прогнозов на модель {ranked[0]?.validation?.length}. Лучший результат у модели «{config.models[comparison.winner]}».</p>
       <p>Первое обучение · {scoped(comparison).stats.start} — {scoped(comparison).dates[comparison.split-1]}.
         Выбранная история до {comparison.training?.end} · наблюдений {comparison.training?.count} · исключено {comparison.training?.excluded}.
         Валидация оценивает историческое качество.</p>
       {!!comparison.warnings?.length&&<ul className="notice">{comparison.warnings.map(w=><li key={w}>{w}</li>)}</ul>}
-      <Table headers={['Модель','MAE','RMSE','MAPE, %','Преимущество к наивной','Результат']}
+      <Table headers={['Модель','MAE','RMSE','MAPE, %','DA, %','Преимущество к наивной','Окно','Результат']}
         help={Object.fromEntries(Object.keys(keys).map(label=>[label,comparisonMetric(label)!]))}
         cellHelp={(i,label)=>comparisonMetric(label,i)}
         onRow={i=>setFocus(ranked[i].id)} marker={i=>modelColors[ranked[i].id]}
         rowStyle={i=>'model-row'+(ranked[i].id===comparison.winner?' model-winner':'')}
-        rows={ranked.map(s=>[config.models[s.id],s.mae,s.rmse,s.mape,s.skill,s.id===comparison.winner?'Минимальная MAE':s.id==='naive'?'Базовая модель':'Рассчитано'])}/>
+        rows={ranked.map(s=>[config.models[s.id],s.mae,s.rmse,s.mape,s.da,s.skill,s.window??'Вся доступная история',s.id===comparison.winner?'Минимальная MAE':s.id==='naive'?'Базовая модель':'Рассчитано'])}/>
+      {comparison.ensemble&&<details><summary>Ансамбль</summary>
+        {comparison.ensemble.excluded?<p>{comparison.ensemble.excluded}</p>:<>
+        <p>MAE ансамбля {fmt(comparison.ensemble.mae)} · лучшая отдельная модель {fmt(ranked[0]?.mae)} · общие целевые даты.</p>
+        <p>Веса обучены на {comparison.ensemble.calibration?.origins} внутренних отсечениях до {comparison.ensemble.calibration?.end}.</p>
+        <Table headers={['Компонент','Вес','Окно']} rows={(comparison.ensemble.weights??[]).map(w=>[config.models[w.id],w.weight,w.window??'Расширяющееся'])}/></>}
+      </details>}
+      <details><summary>Направление и запаздывание</summary>
+        <p>e = факт − прогноз. Положительное среднее e соответствует занижению прогноза. ACF(1) рассчитана по отдельным горизонтам. Крупные изменения — ненулевые |факт − последнее наблюдение| от 90-го процентиля проверки.</p>
+        <Table headers={['Модель','Шаг','MAE','DA, %','ACF(1)','Средняя ошибка по всем шагам','MAE крупных изменений']}
+          rows={ranked.flatMap(s=>(s.horizon_da??[]).map((da,i)=>[config.models[s.id],i+1,s.horizon_mae?.[i],da,s.lag1?.[i],s.bias,s.large_mae]))}/>
+        {ranked.some(s=>s.window_candidates?.length)&&<Table headers={['Модель','Внутреннее окно','Шагов','Внутренняя MAE']}
+          rows={ranked.flatMap(s=>(s.window_candidates??[]).map(c=>[config.models[s.id],c.window??'Расширяющееся',c.horizon,c.mae]))}/>}
+        {!!inspected?.large_count&&<div><h3>Крупные изменения · {config.models[inspected.id]}</h3>
+          <Table headers={['Отсечение','Дата','Шаг','Изменение от отсечения','Ошибка']}
+            rows={(inspected.validation??[]).filter(r=>r.last!=null&&r.actual!==r.last&&Math.abs(r.actual-r.last)>=(inspected.large_threshold??0))
+              .sort((a,b)=>b.absolute-a.absolute).slice(0,12).map(r=>[r.origin,r.date,r.step,r.actual-r.last!,r.error])}/></div>}
+      </details>
       {comparison.scores.some(s=>s.excluded)&&<details><summary>Неприменимые модели</summary>
         <Table headers={['Модель','Причина']} rows={comparison.scores.filter(s=>s.excluded).map(s=>[config.models[s.id],s.excluded])}/></details>}
       <p className="muted">MAPE не определяется при нулевых фактических значениях.</p>

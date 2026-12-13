@@ -85,7 +85,9 @@ class Selection(BaseModel):
 
 
 class ValidationParams(BaseModel):
-    validationMode: Literal["holdout", "rolling"] = "holdout"
+    validationMode: Literal["holdout", "rolling", "walk"] = "holdout"
+    learningWindow: int | Literal["auto"] | None = None
+    ensemble: bool = False
     validationHorizon: int | None = Field(default=None, ge=1, le=engine.MAX_HORIZON, strict=True)
     trainingPreset: Literal["all","3","5","10","custom"] = "all"
     trainingFrom: str = ""
@@ -98,7 +100,7 @@ class ForecastParams(ValidationParams):
     residualTo: str = ""
     horizon: int = Field(ge=1, le=engine.MAX_HORIZON, strict=True)
     confidence: Literal[0.8, 0.9, 0.95, 0.99] = 0.95
-    model: Literal["auto", "naive", "holt", "winters", "ses", "damped_holt", "arima"] = "auto"
+    model: Literal["auto", "naive", "holt", "winters", "ses", "damped_holt", "arima", "ensemble"] = "auto"
     seed: int = Field(default=42, ge=0, le=4294967295, strict=True)
 
 

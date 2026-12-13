@@ -19,6 +19,9 @@ DAMPED = {"damped_holt", "damped_winters"}
 MAX_ORIGINS = 6
 PATHS = 5000
 MAX_HORIZON = 2000
+MAX_WALK_ORIGINS = 120
+REFIT_EVERY = 12
+WINDOWS = (24, 36, 60, 120)
 
 
 @dataclass
@@ -141,11 +144,7 @@ def fit_arima(y):
     return ArimaFit(y,model,None,scale,center,spec)
 
 
-def fit(name, y, period):
-    if name == "arima":
-        return fit_arima(y)
-    if name == "naive":
-        return Fit(y)
+def smoothing_spec(name, y, period):
     if name == "ses":
         spec = SimpleExpSmoothing(y, initialization_method="estimated")
     elif name in ("holt", "damped_holt"):
@@ -156,6 +155,15 @@ def fit(name, y, period):
                                     initialization_method="estimated")
     else:
         raise ValueError("Для сезонной модели нужны два полных цикла.")
+    return spec
+
+
+def fit(name, y, period):
+    if name == "arima":
+        return fit_arima(y)
+    if name == "naive":
+        return Fit(y)
+    spec = smoothing_spec(name, y, period)
     level, trend, seasonal = spec.initial_values()
     # Damping adds a nonlinear parameter. Try both Statsmodels starts under
     # the same bounds so a poorer local solution does not depend on the target.
@@ -174,6 +182,167 @@ def fit(name, y, period):
                           "seasonal": np.asarray(seasonal).tolist()})
 
 
+class SmoothingState:
+    """Fixed-parameter recursion shared by expanding and finite-window updates."""
+
+    def __init__(self, fitted, initial=None):
+        model = fitted.model
+        self.level = float(fitted.values[-1])
+        self.trend, self.season = 0., np.empty(0)
+        self.alpha, self.beta, self.gamma, self.phi = 1., 0., 0., 1.
+        if model is not None:
+            p = model.params
+            self.alpha = p["smoothing_level"]
+            self.beta = p["smoothing_trend"] if model.model.has_trend else 0.
+            self.gamma = p["smoothing_seasonal"] if model.model.has_seasonal else 0.
+            self.phi = p["damping_trend"] if model.model.damped_trend else 1.
+            period = model.model.seasonal_periods
+            self.level = model.level[-1]
+            self.trend = model.trend[-1] if model.model.has_trend else 0.
+            self.season = model.season[-period:].copy() if period else np.empty(0)
+        if initial is not None:
+            level, trend, season = initial
+            self.level, self.trend = level, trend if trend is not None else 0.
+            self.season = np.array(season if season is not None else [], dtype=float)
+
+    def update(self, observation):
+        self.trend *= self.phi
+        self.level += self.trend
+        seasonal = self.season[0] if self.season.size else 0.
+        error = observation - self.level - seasonal
+        self.level += self.alpha * error
+        self.trend += self.alpha * self.beta * error
+        if self.season.size:
+            self.season = np.roll(self.season,-1)
+            self.season[-1] = seasonal + self.gamma * error
+
+    def point(self, horizon):
+        weights = np.cumprod(np.full(horizon,self.phi)).cumsum()
+        return self.level + self.trend*weights + np.resize(self.season,horizon)
+
+
+def minimum_history(name, period):
+    if name in SEASONAL:
+        if not period:
+            raise ValueError("Для этой частоты сезонный период не задан.")
+        return max(2*period,period+5)
+    return 12 if name == "arima" else 6
+
+
+def history_grid(name, values, start, origins, steps, period, window=None, adaptive=False, notify=None):
+    """Every origin consumes the prefix strictly before that origin."""
+    first = max(start, origins[0]-window) if window else start
+    needed = minimum_history(name,period)
+    if origins[0]-first < needed:
+        raise ValueError(f"До первого отсечения требуется {needed} наблюдений.")
+    estimates, predictions = [], []
+    previous, base = origins[0], None
+    state, arima = None, None
+    last_refit = previous
+    for i,end in enumerate(origins):
+        if notify:
+            notify()
+        left = max(start,end-window) if window else start
+        history = values[left:end]
+        if i == 0 or not adaptive or end-last_refit >= REFIT_EVERY:
+            last_refit = end
+            try:
+                new_fit = fit(name,history,period)
+            except ValueError:
+                if base is None or not adaptive:
+                    raise
+            else:
+                base = new_fit
+                estimates.append((end,left,base))
+                if not adaptive:
+                    predictions.append(base.point(steps))
+                    continue
+                if isinstance(base, ArimaFit):
+                    arima = base.model
+                else:
+                    state = SmoothingState(base)
+                previous = end
+        if end != previous:
+            if isinstance(base, ArimaFit):
+                if window:
+                    spec = base.model.model.clone((history-base.center)/base.scale)
+                    arima = spec.filter(base.specification["coefficients"])
+                else:
+                    arima = arima.extend((values[previous:end]-base.center)/base.scale)
+            elif window and base.model is not None:
+                initial = smoothing_spec(name,history,period).initial_values()
+                state = SmoothingState(base,initial)
+                for observation in history:
+                    state.update(observation)
+            else:
+                for observation in values[previous:end]:
+                    state.update(observation)
+        if isinstance(base, ArimaFit):
+            predictions.append(np.asarray(arima.forecast(steps))*base.scale+base.center)
+        else:
+            predictions.append(state.point(steps))
+        previous = end
+    return np.asarray(predictions), estimates
+
+
+def inner_window(name, values, start, stop, steps, period):
+    needed = minimum_history(name,period)
+    steps = min(steps,6,stop-start-needed-3)
+    if steps<1:
+        raise ValueError(f"Для подбора окна нужны минимум {needed+4} наблюдений до первой внешней проверки.")
+    origins = list(range(stop-steps-3,stop-steps+1))
+    if origins[0]-start < needed:
+        raise ValueError(f"Для подбора окна нужны {needed+steps+3} наблюдений до первой внешней проверки.")
+    actual = np.stack([values[end:end+steps] for end in origins])
+    candidates = []
+    for size in (None, *[n for n in WINDOWS if needed <= n < origins[0]-start]):
+        try:
+            points, _ = history_grid(name,values,start,origins,steps,period,size,adaptive=True)
+            error = float(np.mean(np.abs(actual-points)))
+            if np.isfinite(error):
+                candidates.append(dict(window=size,mae=error,horizon=steps))
+        except (ValueError,FloatingPointError,np.linalg.LinAlgError):
+            continue
+    if not candidates:
+        raise ValueError("Внутренний подбор окна не дал допустимой модели.")
+    selected = min(candidates,key=lambda row:row["mae"])
+    return selected["window"], candidates
+
+
+def evaluate_predictions(actual, points, values, dates, origins, steps):
+    predicted = np.ravel(points)
+    anchors = np.repeat(values[np.asarray(origins)-1],steps)
+    error = actual-predicted
+    if not np.isfinite(error).all():
+        raise ValueError("Получен некорректный проверочный прогноз.")
+    absolute, squares = np.abs(error), error**2
+    mse = float(squares.mean())
+    with np.errstate(over="ignore"):
+        relative = absolute / np.abs(actual) if np.all(actual != 0) else None
+        mape = float(np.mean(relative)*100) if relative is not None else None
+    direction = np.sign(actual-anchors)==np.sign(predicted-anchors)
+    error_grid = error.reshape(-1,steps)
+    changes = np.abs(actual-anchors)
+    threshold = float(np.quantile(changes,.9))
+    large = (changes >= threshold) & (changes > 0)
+    centered = error_grid-error_grid.mean(axis=0)
+    total = np.sum(centered**2,axis=0)
+    lag_one = np.divide(np.sum(centered[:-1]*centered[1:],axis=0),total,
+                        out=np.full(steps,np.nan),where=total>0)
+    return dict(mae=float(absolute.mean()),mse=mse,rmse=float(np.sqrt(mse)),
+                mape=mape if mape is None or np.isfinite(mape) else None, da=float(100*direction.mean()),
+                bias=float(error.mean()), lag1=[float(x) if np.isfinite(x) and len(origins)>=3 else None for x in lag_one],
+                large_count=int(large.sum()),large_mae=float(absolute[large].mean()) if large.any() else None,
+                large_threshold=threshold,absolute_sum=float(absolute.sum()),square_sum=float(squares.sum()),
+                relative_sum=float(relative.sum()) if mape is not None and np.isfinite(mape) else None,
+                validation=[dict(date=dates[end+h],origin=dates[end-1],step=h+1,last=float(anchors[j]),
+                    actual=float(actual[j]),point=float(predicted[j]),error=float(error[j]),absolute=float(absolute[j]),
+                    square=float(squares[j]),direction=bool(direction[j]))
+                    for j,(end,h) in enumerate((end,h) for end in origins for h in range(steps))],
+                horizon_mae=absolute.reshape(-1,steps).mean(axis=0).tolist(),
+                horizon_da=(100*direction.reshape(-1,steps).mean(axis=0)).tolist())
+
+
 def validation_plan(size, period, mode, horizon):
     seasonal_min = max(2 * period, period + 5) if period else None
     warnings = []
@@ -182,6 +351,17 @@ def validation_plan(size, period, mode, horizon):
         if horizon is not None and (type(horizon) is not int or not 1 <= horizon <= size-split):
             raise ValueError(f"После отсечения 80/20 доступно {size-split} целевых периодов.")
         return [split], horizon or size - split, seasonal_min, warnings
+    if mode == "walk":
+        if type(horizon) is not int or horizon not in (1,3,6,12,24):
+            raise ValueError("Для последовательной проверки выберите 1, 3, 6, 12 или 24 шага.")
+        last = size-horizon
+        first = max(min(4*size//5,last-3),6)
+        if last < first:
+            raise ValueError("Недостаточно данных для указанного горизонта.")
+        if last-first+1 > MAX_WALK_ORIGINS:
+            first = last-MAX_WALK_ORIGINS+1
+            warnings.append(f"Взяты последние {MAX_WALK_ORIGINS} последовательных отсечений.")
+        return list(range(first,last+1)),horizon,seasonal_min,warnings
     if mode != "rolling" or type(horizon) is not int or not 1 <= horizon <= MAX_HORIZON:
         raise ValueError("Проверьте режим и горизонт валидации.")
     first, last = max(6, size // 2), size - horizon
@@ -196,85 +376,134 @@ def validation_plan(size, period, mode, horizon):
     return origins, horizon, seasonal_min, warnings
 
 
-def evaluate(series, period, mode="holdout", horizon=None, progress=None, model_names=None, start=0):
+def ensemble_weights(matrix, actual):
+    from scipy.optimize import linprog
+    from scipy.sparse import eye, hstack, vstack
+
+    # Optimize the mean absolute deviation through its linear epigraph.
+    scale = max(float(np.max(np.abs(matrix-actual[:,None]))), np.finfo(float).tiny)
+    errors = (matrix-actual[:,None])/scale
+    n,k = errors.shape
+    identity = eye(n,format="csr")
+    constraints = vstack([hstack([errors,-identity]),hstack([-errors,-identity])],format="csr")
+    result = linprog(np.r_[np.zeros(k),np.ones(n)/n], A_ub=constraints, b_ub=np.zeros(2*n),
+                     A_eq=[np.r_[np.ones(k),np.zeros(n)]], b_eq=[1.],bounds=(0,None),method="highs")
+    if not result.success:
+        raise ValueError("Не удалось оценить веса ансамбля.")
+    weights = np.maximum(0., result.x[:k])
+    return weights / weights.sum()
+
+
+def validate_ensemble(scores, values, start, origins, steps, dates, period, adaptive):
+    depth = min(steps,24)
+    end = origins[0]-depth
+    calibration = list(range(end-7,end+1))
+    matrices, members = [], []
+    for score in scores:
+        if "window" not in score:
+            continue
+        name,window = score["id"],score.get("window")
+        if window and calibration[0]-start < window:
+            continue
+        try:
+            grid, _ = history_grid(name,values,start,calibration,depth,period,window,adaptive)
+            if np.isfinite(grid).all():
+                matrices.append(grid.ravel())
+                members.append(score)
+        except (ValueError,FloatingPointError,np.linalg.LinAlgError):
+            continue
+    if len(members)<2:
+        raise ValueError("Для ансамбля нужны две применимые модели на восьми внутренних отсечениях.")
+    actual = np.concatenate([values[end:end+depth] for end in calibration])
+    weights = ensemble_weights(np.column_stack(matrices),actual)
+    active = [(score,weight) for score,weight in zip(members,weights) if weight>0]
+    if any("validation" not in score for score,_ in active):
+        raise ValueError("Компонент с положительным внутренним весом неприменим на внешней проверке.")
+    points = np.column_stack([[row["point"] for row in score["validation"]] for score,_ in active]) @ np.array([w for _,w in active])
+    outer = np.concatenate([values[end:end+steps] for end in origins])
+    result = evaluate_predictions(outer,points,values,dates,origins,steps)
+    baseline = next((s.get("mae") for s in scores if s["id"]=="naive"),None)
+    result.update(id="ensemble",weights=[dict(id=s["id"],weight=float(w),window=s.get("window")) for s,w in zip(members,weights)],
+                  skill=1-result["mae"]/baseline if baseline else None,
+                  calibration=dict(origins=len(calibration),horizon=depth,end=dates[origins[0]-1]))
+    return result
+
+
+def evaluate(series, period, mode="holdout", horizon=None, progress=None, model_names=None,
+             start=0, window=None, ensemble=False, origins_override=None):
     values = series.to_numpy()
     dates = dates_json(series.index)
-    origins, steps, seasonal_min, warnings = validation_plan(len(values), period, mode, horizon or 1 if mode == "rolling" else horizon)
+    if origins_override is None:
+        origins,steps,seasonal_min,warnings = validation_plan(
+            len(values),period,mode,(horizon or 1) if mode in ("rolling","walk") else horizon)
+    else:
+        origins,steps = origins_override,horizon
+        seasonal_min,warnings = max(2*period,period+5) if period else None,[]
     split = origins[0]
-    actual = np.concatenate([values[end:end + steps] for end in origins])
+    actual = np.concatenate([values[end:end+steps] for end in origins])
     if split-start < 6:
         raise ValueError("До общей первой точки отсечения требуется минимум 6 наблюдений. Расширьте историю.")
     train_scale = float(np.mean(np.abs(np.diff(values[start:split]))))
-    seasonal_ready = seasonal_min is not None and split-start >= seasonal_min
     names = model_names or NAMES
-    work = len(origins) * sum(key not in SEASONAL or seasonal_ready for key in names)
+    adaptive = mode == "walk"
+    work = len(origins) * sum(key not in SEASONAL or (seasonal_min is not None and split-start>=seasonal_min) for key in names)
     completed = 0
     scores = []
     for key in names:
         entry = {"id": key}
         try:
-            if key in SEASONAL:
-                if seasonal_min is None:
-                    raise ValueError("Для этой частоты сезонный период не задан.")
-                if not seasonal_ready:
-                    raise ValueError(f"На первой точке в обучении {split-start} наблюдений, требуется {seasonal_min}.")
-            fits, predictions = [], []
-            for end in origins:
+            def notify():
+                nonlocal completed
                 completed += 1
                 if progress:
-                    progress(completed, work, NAMES.get(key, key))
-                try:
-                    fitted = fit(key, values[start:end], period)
-                except ValueError as exc:
-                    raise ValueError(f"{dates[end-1]}: {exc}") from exc
-                predictions.append(fitted.point(steps))
-                if fitted.model is not None:
-                    summary = audit(fitted, dates[start:end], period if key in SEASONAL else None, include_states=False)
-                    fits.append(dict(summary, origin=dates[end-1], train=end-start))
-            pred = np.concatenate(predictions)
-            error = actual - pred
-            if not np.isfinite(error).all():
-                raise ValueError("Получен некорректный проверочный прогноз.")
-            absolute = np.abs(error)
-            squares = error ** 2
-            mse = float(squares.mean())
-            with np.errstate(over="ignore"):
-                relative = absolute / np.abs(actual) if np.all(actual != 0) else None
-                mape = float(np.mean(relative) * 100) if relative is not None else None
-            entry.update(mae=float(absolute.mean()), mse=mse, rmse=float(np.sqrt(mse)),
-                         mape=mape if mape is None or np.isfinite(mape) else None,
-                         absolute_sum=float(absolute.sum()), square_sum=float(squares.sum()),
-                         relative_sum=float(relative.sum()) if mape is not None and np.isfinite(mape) else None,
-                         validation=[{"date": dates[end + h], "origin": dates[end-1], "step": h+1,
-                                      "actual": float(actual[j]), "point": float(pred[j]), "error": float(error[j]),
-                                      "absolute": float(absolute[j]), "square": float(squares[j])}
-                                     for j, (end, h) in enumerate((end, h) for end in origins for h in range(steps))],
-                         fits=fits, horizon_mae=absolute.reshape(len(origins), steps).mean(axis=0).tolist())
+                    progress(completed,work,NAMES.get(key,key))
+
+            candidates = []
+            size = window
+            if window == "auto":
+                if progress:
+                    progress(completed+1,work,NAMES.get(key,key)+" · подбор окна")
+                size,candidates = inner_window(key,values,start,split,steps,period)
+            entry["window"] = size
+            pred, estimates = history_grid(key,values,start,origins,steps,period,size,adaptive,notify)
+            fits = [dict(audit(model,dates[left:end],period if key in SEASONAL else None,include_states=False),
+                         origin=dates[end-1],train=end-left)
+                    for end,left,model in estimates if model.model is not None]
+            entry.update(evaluate_predictions(actual,pred,values,dates,origins,steps),
+                         fits=fits,window=size,window_candidates=candidates,refits=len(estimates))
             issues = []
-            if entry["mae"] > 2 * train_scale:
-                issues.append(f"MAE {entry['mae']:.4g} > 2 × {train_scale:.4g} "
-                              "(среднее абсолютное приращение первого обучения).")
-            if key in {"holt", "winters"}:
-                for summary, end in zip(fits, origins):
+            if entry["mae"] > 2*train_scale:
+                issues.append(f"MAE {entry['mae']:.4g} > 2 × {train_scale:.4g} (среднее абсолютное приращение первого обучения).")
+            if key in {"holt","winters"} and fits:
+                for summary,(end,left,_) in zip(fits,estimates):
                     drift = steps * abs(summary["final"]["trend"])
-                    spread = float(np.quantile(values[start:end], .95) - np.quantile(values[start:end], .05))
+                    spread = float(np.quantile(values[left:end],.95)-np.quantile(values[left:end],.05))
                     if drift > spread:
-                        issues.append(f"Отсечение {summary['origin']}: |H·b| = {drift:.4g} > "
-                                      f"P95 − P05 обучения = {spread:.4g}. Сильная линейная экстраполяция.")
+                        issues.append(f"Отсечение {summary['origin']}: |H·b| = {drift:.4g} > P95 − P05 обучения = {spread:.4g}. Сильная линейная экстраполяция.")
                         break
             entry["warnings"] = issues
-        except (ValueError, FloatingPointError, OverflowError) as exc:
+        except (ValueError,FloatingPointError,OverflowError,np.linalg.LinAlgError) as exc:
             entry["excluded"] = str(exc)
         scores.append(entry)
-    winner = min((score for score in scores if "mae" in score), key=lambda score: score["mae"])
-    baseline = next(score["mae"] for score in scores if score["id"] == "naive")
-    for score in scores:
-        if "mae" in score:
-            score["skill"] = 1 - score["mae"]/baseline if baseline else None
-    if len(actual) < 10:
+    applicable = [s for s in scores if "mae" in s]
+    if not applicable:
+        raise ValueError("Модели неприменимы на выбранном окне. Увеличьте объём обучения.")
+    winner = min(applicable,key=lambda score:score["mae"])
+    baseline = next((score.get("mae") for score in scores if score["id"]=="naive"),None)
+    for score in applicable:
+        score["skill"] = 1-score["mae"]/baseline if baseline else None
+    if len(actual)<10:
         warnings.append(f"Проверка содержит {len(actual)} ошибок на модель (< 10). MAE может быть нестабильной.")
-    return {"split": split-start, "scores": scores, "winner": winner["id"], "mode": mode,
-            "horizon": steps, "origins": [dates[end-1] for end in origins], "warnings": warnings}
+    combined = None
+    if ensemble:
+        if progress:
+            progress(work,work,"Ансамбль · внутренняя проверка")
+        try:
+            combined = validate_ensemble(scores,values,start,origins,steps,dates,period,adaptive)
+        except (ValueError,RuntimeError) as exc:
+            combined = dict(id="ensemble",excluded=str(exc))
+    return dict(split=split-start,scores=scores,winner=winner["id"],mode=mode,horizon=steps,train_scale=train_scale,
+                origins=[dates[end-1] for end in origins],warnings=warnings,ensemble=combined)
 
 
 def audit(fitted, dates, period, include_states=True):
@@ -320,7 +549,9 @@ def forecast_warnings(series, key, score, comparison, components, points, dates,
     if key in {"holt", "winters"} and drift > spread:
         warnings.append(f"Чрезмерная линейная экстраполяция: |h·b| = {drift:.4g} > P95 − P05 истории = {spread:.4g}.")
     mae = score["mae"]
-    typical = float(np.mean(np.abs(np.diff(y[:comparison["split"]]))))
+    typical = comparison.get("train_scale")
+    if typical is None:
+        typical = float(np.mean(np.abs(np.diff(y[:comparison["split"]]))))
     if mae > 2 * typical:
         warnings.append(f"Большая проверочная ошибка: MAE = {mae:.4g} > 2 × {typical:.4g}, "
                         "где последнее число — среднее |yₜ − yₜ₋₁| первого обучения.")
@@ -393,12 +624,20 @@ def history_window(series, params):
 def compare_window(series, offset, period, params, cached=None, progress=None):
     start,end = history_window(series,params)
     mode = params.get("validationMode","holdout")
-    horizon = params.get("validationHorizon") or (1 if mode == "rolling" else None)
-    key = [mode,horizon,start,end]
+    horizon = params.get("validationHorizon") or (1 if mode in ("rolling","walk") else None)
+    window = params.get("learningWindow")
+    if window not in (None,"auto") and (type(window) is not int or not 6 <= window <= 10000):
+        raise ValueError("Размер скользящего окна должен быть от 6 до 10000 наблюдений.")
+    if type(window) is int:
+        origins,_,_,_ = validation_plan(end,period,mode,horizon)
+        if origins[0]-start < window:
+            raise ValueError("До первого отсечения меньше наблюдений, чем в выбранном окне.")
+    ensemble = bool(params.get("ensemble") or params.get("model")=="ensemble")
+    key = [mode,horizon,start,end,window,ensemble]
     if cached and cached.get("key") == key:
         return cached,series.iloc[start:end]
     selected = series.iloc[start:end]
-    comparison = evaluate(series.iloc[:end],period,mode,horizon,progress,start=start)
+    comparison = evaluate(series.iloc[:end],period,mode,horizon,progress,start=start,window=window,ensemble=ensemble)
     comparison.update(key=key, training=dict(start=dates_json(selected.index[:1])[0],
         end=dates_json(selected.index[-1:])[0], count=len(selected), excluded=len(series)-len(selected),
         preset=params.get("trainingPreset") or "all"))
@@ -408,12 +647,67 @@ def compare_window(series, offset, period, params, cached=None, progress=None):
     return comparison,selected
 
 
+def residual_diagnostics(errors):
+    centered = errors-errors.mean()
+    if len(errors)<15 or not np.ptp(errors):
+        return None
+    lag = min(10,len(errors)//5)
+    lb = acorr_ljungbox(errors,lags=[lag]).iloc[0]
+    return dict(acf=acf(errors,nlags=min(40,len(errors)-1)).tolist(),lag=lag,q=float(lb.lb_stat),
+                p=float(lb.lb_pvalue),count=len(errors),cross=float(np.dot(centered[1:],centered[:-1])),
+                total=float(np.dot(centered,centered)))
+
+
+def forecast_ensemble(series, offset, period, comparison, horizon, confidence, seed, bounds=None):
+    combined = comparison.get("ensemble") or {}
+    if "weights" not in combined:
+        raise ValueError(combined.get("excluded","Сначала включите проверку ансамбля."))
+    values = series.to_numpy()
+    members = [member for member in combined["weights"] if member["weight"]>0]
+    floor = max(max(minimum_history(member["id"],period),member["window"] or 0) for member in members)
+    last = len(values)-horizon
+    origins = list(range(max(last-19,floor),last+1))
+    if len(origins)<8:
+        raise ValueError("Для интервала ансамбля нужны минимум 8 завершённых исторических прогнозов. Уменьшите будущий горизонт.")
+    member_points, histories = [], []
+    for member in members:
+        name,window = member["id"],member["window"]
+        member_points.append(fit(name,values[-window:] if window else values,period).point(horizon))
+        grid,_ = history_grid(name,values,0,origins,horizon,period,window,adaptive=True)
+        histories.append(grid)
+    weights = np.array([member["weight"] for member in members])
+    points = weights @ np.asarray(member_points)
+    actual = np.stack([values[end:end+horizon] for end in origins])
+    errors = actual-np.tensordot(weights,np.asarray(histories),axes=1)
+    if not np.isfinite(errors).all() or not np.isfinite(points).all():
+        raise ValueError("Ансамбль вернул нечисловые значения.")
+    quantiles = [(1-confidence)/2,(1+confidence)/2]
+    lo,hi = points+np.quantile(errors,quantiles,axis=0)
+    dates = dates_json(pd.date_range(series.index[-1],periods=horizon+1,freq=offset)[1:])
+    reason = "Взвешенный прогноз. Веса обучены до внешней проверки."
+    issues = forecast_warnings(series,"ensemble",combined,comparison,[dict(trend=0.)],points,dates,None,bounds)
+    issues.append("Эмпирический интервал опирается на ограниченное число перекрывающихся исторических прогнозов.")
+    return dict(model="ensemble",reason=reason,mae=combined["mae"],confidence=confidence,seed=seed,
+                horizon=horizon,warnings=issues,
+                forecast=[dict(date=date,point=float(point),lower=float(lower),upper=float(upper))
+                          for date,point,lower,upper in zip(dates,points,lo,hi)],
+                details=dict(params={},initial={},final=dict(last=float(values[-1])),states=[],sse=0,period=None,
+                             components=[],centered=[],residual_mean=0,quantiles=quantiles,paths=0,
+                             ensemble=dict(members=[dict(member,points=p.tolist()) for member,p in zip(members,member_points)],
+                                           count=len(origins),start=dates_json(series.index[origins[0]-1:origins[0]])[0],
+                                           end=dates_json(series.index[origins[-1]-1:origins[-1]])[0]))),None
+
+
 def forecast(series, offset, period, comparison, horizon, confidence, choice="auto", seed=42, bounds=None,
              residual_window="all", residual_from="", residual_to=""):
+    if choice == "ensemble":
+        return forecast_ensemble(series,offset,period,comparison,horizon,confidence,seed,bounds)
     key = comparison["winner"] if choice == "auto" else choice
     score = next(item for item in comparison["scores"] if item["id"] == key)
     if "excluded" in score:
         raise ValueError(score["excluded"])
+    if score.get("window"):
+        series = series.iloc[-score["window"]:]
     fitted = fit(key, series.to_numpy(), period)
     points = fitted.point(horizon)
     details = audit(fitted, dates_json(series.index), period if key in SEASONAL else None)
@@ -424,13 +718,15 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
             raise ValueError("ARIMA вернула нечисловой прогноз.")
         dates = dates_json(pd.date_range(series.index[-1], periods=horizon+1, freq=offset)[1:])
         se = (np.asarray(prediction.se_mean)*fitted.scale).tolist()
-        errors = [row["error"] for row in details["states"] if row["error"] is not None]
+        errors = np.array([row["error"] for row in details["states"] if row["error"] is not None])
+        diagnostics = residual_diagnostics(errors)
         components = [dict(step=i,base=float(point),trend=0.,seasonal=0.) for i,point in enumerate(points,1)]
         return dict(model=key, reason="ARIMA обучена на выбранной истории.", mae=score["mae"], confidence=confidence,
-                    seed=seed, horizon=horizon, warnings=forecast_warnings(series,key,score,comparison,components,points,dates,None,bounds),
+                    seed=seed, horizon=horizon, warnings=forecast_warnings(series,key,score,comparison,components,points,dates,diagnostics,bounds),
                     forecast=[dict(date=date,point=float(point),lower=float(lo),upper=float(hi))
                               for date,point,(lo,hi) in zip(dates,points,limits)],
-                    details=dict(details, components=components, standard_errors=se, centered=[], paths=0,
+                    details=dict(details, components=components, standard_errors=se, centered=[],paths=0,
+                                 diagnostics=diagnostics,
                                  residual_mean=float(np.mean(errors)), quantiles=[(1-confidence)/2,(1+confidence)/2])), None
     rows = [(i, row) for i, row in enumerate(details["states"]) if row["error"] is not None]
     all_errors = np.array([row["error"] for _, row in rows])
@@ -450,15 +746,7 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
     errors = np.array([row["error"] for _, row in rows])
     mean = float(errors.mean())
     residuals = errors - mean
-    diagnostics = None
-    if len(all_errors) >= 15 and np.ptp(all_errors) > 0:
-        lag = min(10, len(all_errors)//5)
-        lb = acorr_ljungbox(all_errors, lags=[lag]).iloc[0]
-        centered_all = all_errors - all_errors.mean()
-        diagnostics = {"acf": acf(all_errors, nlags=min(40, len(all_errors)-1)).tolist(), "lag": lag,
-                       "q": float(lb.lb_stat), "p": float(lb.lb_pvalue),
-                       "count": len(all_errors), "cross": float(np.dot(centered_all[1:],centered_all[:-1])),
-                       "total": float(np.dot(centered_all,centered_all))}
+    diagnostics = residual_diagnostics(all_errors)
     rng = np.random.default_rng(seed)
     simulations = fitted.simulations(rng.choice(residuals, size=(horizon, PATHS), replace=True))
     if not np.isfinite(simulations).all() or not np.isfinite(points).all():

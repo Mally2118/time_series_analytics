@@ -34,6 +34,7 @@ const formulas:Record<Model,string[]> = {...undamped,
   ses:[f`\hat y_{t|t-1}=\ell_{t-1},\qquad \ell_t=\alpha y_t+(1-\alpha)\ell_{t-1},\qquad \hat y_{T+h|T}=\ell_T`],
   damped_holt:undamped.holt.map(damp),
   arima:[f`\Phi(B)(1-B)^d(y_t-\mu)=\Theta(B)\varepsilon_t`],
+  ensemble:[f`\hat y_{T+h}=\sum_j w_j\hat y_{j,T+h}`],
 };
 const scale = String.raw ` \operatorname{MAE}=\frac{\sum|e_i|}{k},\quad
   \operatorname{MSE}=\frac{\sum e_i^2}{k},\quad
@@ -85,7 +86,24 @@ export function Methodology() {
 
 type MathProps={result:Result;config:Config;data:Dataset;busy:boolean;onModel:(m:Model)=>void};
 export function Mathematics(props:MathProps){
+  if(props.result.details.ensemble)return <EnsembleMath {...props}/>;
   return props.result.details.arima?<ArimaMath {...props}/>:<SmoothingMath {...props}/>;
+}
+
+function EnsembleMath({result,config}:MathProps){
+  const [step,setStep]=useState(0);
+  const info=result.details.ensemble!;
+  const row=result.forecast[step];
+  return <Panel title="Веса и прогноз ансамбля" help={forecastHelp(result,step)['Модель']}>
+    <Formula>{formulas.ensemble[0]}</Formula>
+    <label>Прогнозный период<select value={step} onChange={e=>setStep(Number(e.target.value))}>
+      {result.forecast.map((r,i)=><option value={i} key={r.date}>{r.date}</option>)}
+    </select></label>
+    <Table headers={['Модель','Окно','Вес','Прогноз','Вклад']}
+      rows={info.members.map(m=>[config.models[m.id],m.window??'Вся история',m.weight,m.points[step],m.weight*m.points[step]])}/>
+    <Metrics help={forecastHelp(result,step)} items={[[ 'Точечный прогноз',row.point],['Нижняя граница',row.lower],['Верхняя граница',row.upper]]}/>
+    <p>Совместные ошибки компонентов взяты на {info.count} отсечениях с {info.start} до {info.end}. Интервал условен на выбранных весах. Перекрывающиеся окна дают зависимые ошибки.</p>
+  </Panel>;
 }
 
 function ArimaMath({result,config,busy,onModel}:MathProps){

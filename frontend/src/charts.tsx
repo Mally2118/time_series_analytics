@@ -9,11 +9,11 @@ import { Download } from 'lucide-react';
 import type { Comparison, Dataset, Model, Result, ValidationRow } from './types';
 import { chartNumber as short } from './types';
 export const modelColors:Record<Model,string>={naive:'#008581',ses:'#ba394f',holt:'#ba641d',
-  damped_holt:'#397531',winters:'#803bba',arima:'#434b59'};
+  damped_holt:'#397531',winters:'#803bba',arima:'#434b59',ensemble:'#9f6319'};
 const modelStyle=(model:Model)=>({id:model,triggerLineEvent:true,itemStyle:{color:modelColors[model]},
-  symbol:({naive:'circle',ses:'rect',holt:'triangle',damped_holt:'diamond',winters:'roundRect',arima:'pin'})[model],
+  symbol:({naive:'circle',ses:'rect',holt:'triangle',damped_holt:'diamond',winters:'roundRect',arima:'pin',ensemble:'diamond'})[model],
   lineStyle:{color:modelColors[model],type:({naive:'dotted',ses:'solid',holt:'dashed',
-    damped_holt:'solid',winters:'dashed',arima:'solid'})[model],width:2},
+    damped_holt:'solid',winters:'dashed',arima:'solid',ensemble:'dashed'})[model],width:2},
   emphasis:{focus:'series',lineStyle:{width:4},scale:true}});
 
 use([LineChart,BarChart,GridComponent,LegendComponent,LegendScrollComponent,TooltipComponent,ToolboxComponent,DataZoomComponent,MarkLineComponent,CanvasRenderer]);
@@ -264,7 +264,7 @@ export function ValidationChart({data,comparison,names,focus}:{data:Dataset;comp
   const [singleTip,setSingleTip]=useState(false);
   useEffect(()=>{if(focus){setSelected(focus);setChosen([focus]);setMode('selected');}},[focus]);
   const [step,setStep]=useState(1);
-  const rolling=comparison.mode==='rolling';
+  const rolling=comparison.mode==='rolling'||comparison.mode==='walk';
   const scores=useMemo(()=>comparison.scores.filter(score=>score.validation),[comparison]);
   const selection=scores.find(score=>score.id===selected)??scores.find(score=>score.id===comparison.winner)!;
   const byModel=useMemo(()=>new Map(scores.map(score=>[names[score.id],
@@ -306,7 +306,8 @@ export function ValidationChart({data,comparison,names,focus}:{data:Dataset;comp
         {Array.from({length:comparison.horizon!},(_,i)=><option key={i} value={i+1}>{i+1}</option>)}
       </select></label>}
     </div>
-    {rolling&&<p className="muted">Каждая точка прогноза или ошибки по времени построена на выбранный шаг из отдельной точки отсечения.</p>}
+    {rolling&&<p className="muted">{comparison.mode==='walk'?'Последовательная проверка. Между отсечениями модель получает новые наблюдения. ':''}
+      Каждая точка построена на выбранный шаг из отдельной точки отсечения.</p>}
     {mode==='selected'&&<div className="actions">{scores.map(score=><label key={score.id}>
       <input type="checkbox" checked={chosen.includes(score.id)} onChange={e=>setChosen(e.target.checked?[...chosen,score.id]:chosen.filter(id=>id!==score.id))}/>
       <span className="model-dot" style={{background:modelColors[score.id]}}/>{names[score.id]}</label>)}</div>}

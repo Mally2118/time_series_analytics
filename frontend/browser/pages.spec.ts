@@ -165,3 +165,25 @@ test('экстремальный прогноз, масштабы и сколь�
   expect(errors).toEqual([]);
 });
 
+test('последовательная проверка, DA и совместный интервал ансамбля',async({page})=>{
+  await page.goto('./');
+  await page.getByRole('button',{name:'Месячный ряд с трендом и сезонностью'}).click({timeout:150_000});
+  await page.getByRole('link',{name:'Сравнение моделей'}).click();
+  await page.getByText('Дополнительные настройки',{exact:true}).click();
+  await page.getByLabel('Режим валидации').selectOption('walk');
+  await page.getByLabel('Горизонт валидации, периодов').fill('3');
+  await page.getByLabel('Обучающее окно').selectOption('24');
+  await page.getByLabel('Проверить ансамбль').check();
+  await page.getByRole('button',{name:'Сравнить модели'}).click();
+  await expect(page.getByRole('columnheader',{name:/DA, %/})).toBeVisible({timeout:120_000});
+  await expect(page.getByText(/Последовательная проверка\. Между отсечениями/)).toBeVisible();
+  await page.getByText('Ансамбль',{exact:true}).click();
+  await expect(page.getByText(/MAE ансамбля/)).toBeVisible();
+  await page.getByRole('link',{name:'Прогнозирование'}).click();
+  await page.getByLabel('Горизонт, периодов',{exact:true}).fill('3');
+  await page.getByLabel('Модель',{exact:true}).selectOption('ensemble');
+  await page.getByRole('button',{name:'Построить прогноз'}).click();
+  await expect(page.getByRole('heading',{name:'Прогноз · Ансамбль'})).toBeVisible({timeout:120_000});
+  await page.getByRole('link',{name:'Математические расчёты'}).click();
+  await expect(page.getByRole('heading',{name:'Веса и прогноз ансамбля'})).toBeVisible();
+});
