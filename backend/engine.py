@@ -14,7 +14,7 @@ NAMES = {"naive": "Наивная", "holt": "Холта", "winters": "Хольт
          "damped_winters": "Хольта–Уинтерса с затуханием"}
 SEASONAL = {"winters", "damped_winters"}
 DAMPED = {"damped_holt", "damped_winters"}
-MAX_ORIGINS = 8
+MAX_ORIGINS = 6
 PATHS = 5000
 MAX_HORIZON = 2000
 
@@ -238,7 +238,7 @@ def forecast_warnings(series, key, score, comparison, components, points, dates,
                         "Независимая выборка ошибок может искажать покрытие интервала.")
     if h > comparison["horizon"] or 2 * h > n:
         warnings.append(f"Длинный горизонт: H = {h}, H проверки = {comparison['horizon']}, N/2 = {n/2:g}. "
-                        "Предупреждение действует при H > H проверки или H > N/2.")
+                        "Неопределённость может накапливаться. Критерий предупреждения: H > H проверки или H > N/2.")
     if n < 20:
         warnings.append(f"Короткая история: N = {n} < 20. Оценки состояний и ошибок могут быть нестабильными.")
     lower, upper = bounds or (None, None)
@@ -274,7 +274,14 @@ def forecast_warnings(series, key, score, comparison, components, points, dates,
     return warnings
 
 
-def forecast(series, offset, period, comparison, horizon, confidence, choice="auto", seed=42, bounds=None):
+def forecast_end(series, offset, horizon):
+    if not 1 <= horizon <= MAX_HORIZON:
+        raise ValueError("Горизонт вне допустимого диапазона.")
+    return dates_json([series.index[-1] + horizon * offset])[0]
+
+
+def forecast(series, offset, period, comparison, horizon, confidence, choice="auto", seed=42, bounds=None,
+             residual_window="all", residual_from="", residual_to=""):
     key = comparison["winner"] if choice == "auto" else choice
     score = next(item for item in comparison["scores"] if item["id"] == key)
     if "excluded" in score:
@@ -282,17 +289,33 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
     fitted = fit(key, series.to_numpy(), period)
     points = fitted.point(horizon)
     details = audit(fitted, dates_json(series.index), period if key in SEASONAL else None)
-    errors = np.array([item["error"] for item in details["states"] if item["error"] is not None])
+    rows = [(i, row) for i, row in enumerate(details["states"]) if row["error"] is not None]
+    all_errors = np.array([row["error"] for _, row in rows])
+    if residual_window in ("24", "36", "60"):
+        size = int(residual_window)
+        if len(rows) < size:
+            raise ValueError(f"Для окна требуется {size} одношаговых остатков.")
+        rows = rows[-size:]
+    elif residual_window == "custom":
+        if not residual_from or not residual_to or residual_from > residual_to:
+            raise ValueError("Укажите начало и конец диапазона остатков.")
+        rows = [(i, row) for i, row in rows if residual_from <= row["date"][:10] <= residual_to]
+        if len(rows) < 24:
+            raise ValueError("В выбранном диапазоне требуется не менее 24 одношаговых остатков.")
+    elif residual_window != "all":
+        raise ValueError("Выберите источник остатков.")
+    errors = np.array([row["error"] for _, row in rows])
     mean = float(errors.mean())
     residuals = errors - mean
     diagnostics = None
-    if len(errors) >= 15 and np.ptp(errors) > 0:
-        lag = min(10, len(errors)//5)
-        lb = acorr_ljungbox(errors, lags=[lag]).iloc[0]
-        diagnostics = {"acf": acf(errors, nlags=min(40, len(errors)-1)).tolist(), "lag": lag,
+    if len(all_errors) >= 15 and np.ptp(all_errors) > 0:
+        lag = min(10, len(all_errors)//5)
+        lb = acorr_ljungbox(all_errors, lags=[lag]).iloc[0]
+        centered_all = all_errors - all_errors.mean()
+        diagnostics = {"acf": acf(all_errors, nlags=min(40, len(all_errors)-1)).tolist(), "lag": lag,
                        "q": float(lb.lb_stat), "p": float(lb.lb_pvalue),
-                       "cross": float(np.dot(residuals[1:],residuals[:-1])),
-                       "total": float(np.dot(residuals,residuals))}
+                       "count": len(all_errors), "cross": float(np.dot(centered_all[1:],centered_all[:-1])),
+                       "total": float(np.dot(centered_all,centered_all))}
     rng = np.random.default_rng(seed)
     simulations = fitted.simulations(rng.choice(residuals, size=(horizon, PATHS), replace=True))
     if not np.isfinite(simulations).all() or not np.isfinite(points).all():
@@ -316,16 +339,29 @@ def forecast(series, offset, period, comparison, horizon, confidence, choice="au
                    "trend": float(factor * final.get("trend", 0.0)),
                    "seasonal": final["seasonal"][(h - 1) % period] if key in SEASONAL else 0.0}
                   for h, factor in enumerate(factors, 1)]
+    warnings = forecast_warnings(series, key, score, comparison, components, points, dates, diagnostics, bounds)
+    span = float(np.ptp(series.to_numpy()))
+    widest = float(np.max(high-low))
+    if widest > span:
+        warnings.insert(0, f"Высокая неопределённость. Максимальная ширина интервала {widest:.4g} "
+                           f"превышает размах исторических значений {span:.4g}.")
     result = {
         "model": key, "reason": ("Минимальная MAE на проверочной выборке. Модель переобучена на всём ряде."
                                 if choice == "auto" else "Модель выбрана вручную и обучена на всём ряде."),
         "mae": score["mae"], "confidence": confidence, "seed": seed, "horizon": horizon,
-        "warnings": forecast_warnings(series, key, score, comparison, components, points, dates, diagnostics, bounds),
+        "warnings": warnings,
         "forecast": [{"date": date, "point": p, "lower": lo, "upper": hi}
                      for date, p, lo, hi in zip(dates, points.tolist(), low.tolist(), high.tolist())],
         "details": {**details, "components": components, "residual_mean": mean,
                     "residual_sum": float(errors.sum()),
                     "centered": residuals.tolist(), "quantiles": quantiles, "paths": PATHS,
+                    "residual_indices": [i for i, _ in rows],
+                    "residual_sample": {"source": residual_window, "start": rows[0][1]["date"],
+                                        "end": rows[-1][1]["date"], "count": len(rows),
+                                        "requestedStart": residual_from, "requestedEnd": residual_to,
+                                        "std": float(errors.std(ddof=1)), "variance": float(errors.var(ddof=1)),
+                                        "min": float(errors.min()), "max": float(errors.max()),
+                                        "quantiles": np.quantile(errors, [.025, .5, .975]).tolist()},
                     "quantileNeighbors": quantile_neighbors,
                     "diagnostics": diagnostics},
     }

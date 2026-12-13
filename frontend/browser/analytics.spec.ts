@@ -19,6 +19,7 @@ test('демонстрация, все разделы, прогноз, расч�
   await nav.getByRole('link',{name:'Прогнозирование'}).click();
   await expect(page.getByLabel('Горизонт, периодов')).toHaveValue('12');
   await page.getByLabel('Горизонт, периодов').fill('7');
+  await page.getByText('Дополнительные настройки',{exact:true}).click();
   await page.getByLabel('Уровень интервала').selectOption('0.9');
   await page.getByRole('button',{name:'Построить прогноз'}).click();
   await expect(page.getByRole('heading',{name:'Прогноз · Хольта–Уинтерса'})).toBeVisible();

@@ -41,7 +41,7 @@ export function validationHelp(comp:Comparison|null):Help{
   const k=comp?.origins?.length, h=comp?.horizon;
   const best=comp?.scores.find(s=>s.id===comp.winner);
   return make('Хронологическая проверка',
-    'В режиме 80/20 используется одна точка после первых ⌊0,8N⌋ наблюдений. В скользящей проверке обучение расширяется до каждой из общих точек отсечения, начиная с max(6, ⌊N/2⌋) или с достаточной длины для сезонных моделей. При необходимости берутся до восьми равномерно распределённых точек. В сравнение входят модели с успешным расчётом на всех точках.',
+    'В режиме 80/20 используется одна точка после первых ⌊0,8N⌋ наблюдений. В скользящей проверке обучение расширяется до каждой из общих точек отсечения, начиная с max(6, ⌊N/2⌋) или с достаточной длины для сезонных моделей. При необходимости берутся до шести равномерно распределённых точек. В сравнение входят модели с успешным расчётом на всех точках.',
     f`e_{j,h}=y_{T_j+h}-\hat y_{T_j+h|T_j},\qquad \mathrm{MAE}=\frac{\sum_{j=1}^K\sum_{h=1}^H |e_{j,h}|}{KH}`,
     best?.mae,[['K','Точек отсечения',k],['H','Горизонт проверки',h],['Σ|e|','Сумма по лучшей модели',best?.absolute_sum]],
     {substitution:k&&h&&best?f`\frac{${n(best.absolute_sum)}}{${k}\cdot${h}}=${n(best.mae)}`:undefined,
@@ -84,6 +84,12 @@ export function forecastHelp(r:Result,i=0):Record<string,Help>{
     'Вклад сезонности':make('Сезонный вклад и используемый коэффициент','Аддитивная поправка для соответствующей позиции последнего цикла.',f`j=1+((h-1)\bmod m),\quad S_h=s_{T-m+j}`,winter?c.seasonal:null,forecastVars,{source:fittedSource,substitution:winter?f`1+((${h}-1)\bmod${m})=${position},\quad S_h=${n(c.seasonal)}`:undefined,unavailable:'Выбранная модель не содержит сезонной составляющей.'}),
     'Прогнозный шаг':make('Номер прогнозного шага','Позиция даты в календарной сетке после конца истории.',f`d_{T+h}=d_T\oplus h\Delta`,h,forecastVars,{source:fittedSource,substitution:f`h=${h},\quad d_{T+h}=${text(row.date)}`}),
     'Нижняя граница':interval('lower'),'Верхняя граница':interval('upper'),
+    'К последнему наблюдению':make('Изменение к последнему наблюдению','Разность точечного прогноза и последнего наблюдения.',
+      f`\Delta_h=\hat y_{T+h|T}-y_T`,row.point-d.final.last,[['ŷ','Прогноз',row.point],['yₜ','Последнее наблюдение',d.final.last]],
+      {substitution:f`${n(row.point)}-(${n(d.final.last)})=${n(row.point-d.final.last)}`}),
+    'Ширина интервала':make('Ширина интервала','Разность верхней и нижней границ на выбранном шаге.',
+      f`W_h=U_h-L_h`,row.upper-row.lower,[['U','Верхняя граница',row.upper],['L','Нижняя граница',row.lower]],
+      {substitution:f`${n(row.upper)}-(${n(row.lower)})=${n(row.upper-row.lower)}`}),
     ...intervalSettings(r.confidence,r.seed,d.paths,d.quantiles),
   };
 }
@@ -134,9 +140,9 @@ export function modelHelp(r:Result,history:number):Record<string,Help>{
   const mean=d.residual_mean;
   const errors=()=>({headers:['Дата','Факт','Одношаговый прогноз','Остаток','Квадрат остатка'],
     rows:d.states.filter(x=>x.error!=null).map(x=>[x.date,x.actual,x.point,x.error,Number(x.error)**2])});
-  const errIndex=history-(r.model==='naive'?1:0);
+  const errIndex=d.residual_indices?.indexOf(history)??(history-(r.model==='naive'?1:0));
   const centered=d.centered[errIndex];
-  const sse=at('Сумма квадратов ошибок (SSE)','Целевая функция оптимизации сглаживания; для наивной модели описывает размер ошибок без оптимизации.',objective,d.sse,[['Nₑ','Количество остатков',errorRows.length],['Σe²','Сумма квадратов',d.sse]],{substitution:f`\sum_t e_t^2=${n(d.sse)}`,table:errors});
+  const sse=at('Сумма квадратов ошибок (SSE)','Целевая функция оптимизации сглаживания; для наивной модели описывает размер ошибок без оптимизации.',objective,d.sse,[['Nₑ','Количество остатков',d.states.filter(row=>row.error!=null).length],['Σe²','Сумма квадратов',d.sse]],{substitution:f`\sum_t e_t^2=${n(d.sse)}`,table:errors});
   return {
     'SSE по истории':sse,'Значение целевой функции':sse,
     'α':coef('alpha',f`\alpha`,alpha,'Вес нового наблюдения при обновлении уровня; большее значение ускоряет реакцию уровня.'),
@@ -164,7 +170,7 @@ export function modelHelp(r:Result,history:number):Record<string,Help>{
 }
 
 export function residualHelp(r:Result){
-  const d=r.details, test=d.diagnostics, count=d.centered.length;
+  const d=r.details, test=d.diagnostics, count=test?.count??d.centered.length;
   const a=acfHelp(test?.acf,'Одношаговые остатки модели «'+names[r.model]+'», оценённой на всём ряде.',count,test?.cross,test?.total);
   const vars:Help['vars']=[['Nₑ','Количество остатков',count],['L','Количество учитываемых лагов',test?.lag],['Q','Статистика Льюнга — Бокса',test?.q],['p','Ориентировочное p-значение',test?.p]];
   const interpretation=test?(test.p<.05?'На уровне 5% отвергается гипотеза нулевых автокорреляций на рассматриваемых лагах.':'На уровне 5% оснований отвергнуть гипотезу нулевых автокорреляций недостаточно. Это не доказывает независимость.'):'Диагностика недоступна.';

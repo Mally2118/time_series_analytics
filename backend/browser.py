@@ -65,6 +65,8 @@ def dispatch(path, p, source, uploaded, progress=None):
     stats = source["stats"]
     series = pd.Series(source["values"], index=pd.to_datetime(source["dates"], format="mixed"))
     offset, period = to_offset(stats["freq"]), stats["period"]
+    if path == "/forecast-end":
+        return {"date": engine.forecast_end(series, offset, int(p["horizon"]))}
     mode, validation_horizon = p.get("validationMode", "holdout"), p.get("validationHorizon", 1)
     comp = p.get("comparison")
     if not comp or comp.get("mode") != mode or (mode == "rolling" and comp["horizon"] != validation_horizon):
@@ -77,7 +79,8 @@ def dispatch(path, p, source, uploaded, progress=None):
     if type(seed) is not int or not 0 <= seed <= 2**32-1:
         raise ValueError("Проверьте начальное число генератора.")
     result, paths = engine.forecast(series, offset, period, comp, horizon, confidence, p["model"], seed,
-                                    (source.get("lowerBound"), source.get("upperBound")))
+                                    (source.get("lowerBound"), source.get("upperBound")),
+                                    p.get("residualWindow", "all"), p.get("residualFrom", ""), p.get("residualTo", ""))
     return dict(result, id=uuid4().hex, comparison=comp,
                 histograms=[engine.histogram(paths, h) for h in range(1, horizon + 1)],
                 trajectory=paths[:, 0].tolist())

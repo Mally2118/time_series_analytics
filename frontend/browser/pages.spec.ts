@@ -20,11 +20,36 @@ test('статический сайт: импорт Excel и TSV, прогноз
   await page.getByRole('link',{name:'Прогнозирование'}).click();
   await page.getByRole('button',{name:'Построить прогноз'}).click();
   await expect(page.getByRole('heading',{name:'Прогноз · Хольта–Уинтерса'})).toBeVisible({timeout:50_000});
+  const graph=page.getByRole('img',{name:'График истории и прогноза'});
+  const mode=page.getByLabel('Режим прогноза');
+  await expect(mode).toHaveValue('point');
+  await page.getByRole('button',{name:'Только прогноз',exact:true}).click();
+  const start=await page.getByLabel('Начальная дата').inputValue();
+  await expect(page.getByLabel('Начальная дата')).toHaveValue('2000-01-01');
+  await mode.selectOption('band');
+  await expect(page.getByLabel('Начальная дата')).toHaveValue(start);
+  await graph.hover({position:{x:120,y:120}});
+  await expect(page.locator('.chart-tooltip')).toContainText('Интервал');
+  await mode.selectOption('lines');
+  await graph.hover({position:{x:120,y:120}});
+  await expect(page.locator('.chart-tooltip')).toContainText('Нижняя граница');
+  await expect(page.locator('.chart-tooltip')).toContainText('Верхняя граница');
+  await page.getByLabel('Минимум Y').fill('-100');
+  await page.getByLabel('Максимум Y').fill('500');
+  await page.getByRole('button',{name:'Автомасштаб Y'}).click();
+  await expect(page.getByLabel('Минимум Y')).toHaveValue('');
+  await page.getByRole('button',{name:'Развернуть график'}).click();
+  await expect(page.getByRole('button',{name:'Свернуть график'})).toBeVisible();
+  await mode.selectOption('point');
+  await page.getByRole('button',{name:'Свернуть график'}).click();
+  await expect.poll(()=>page.evaluate(()=>document.fullscreenElement===null)).toBe(true);
   await page.getByLabel('Горизонт, периодов').fill('5');
+  await expect(page.getByLabel('Горизонт, периодов')).toHaveValue('5');
+  await page.getByText('Дополнительные настройки',{exact:true}).click();
   await page.getByRole('combobox',{name:'Уровень интервала'}).selectOption('0.99');
   await expect(page.getByText('Показан прежний прогноз.',{exact:false})).toBeVisible();
   await page.getByRole('button',{name:'Построить прогноз'}).click();
-  await expect(page.locator('tbody tr')).toHaveCount(5);
+  await expect(page.locator('tbody tr')).toHaveCount(5,{timeout:30_000});
   for(const [label,ext] of [['CSV','csv'],['Excel','xlsx']]){
     const download=page.waitForEvent('download',{timeout:60_000});
     await page.getByRole('button',{name:label,exact:true}).click();
@@ -110,6 +135,7 @@ test('экстремальный прогноз, масштабы и сколь�
   await page.getByLabel('Режим графика').selectOption('errors');
   await expect(page.getByRole('img',{name:'Распределение ошибок'})).toBeVisible();
 
+  await page.getByText('Дополнительные настройки',{exact:true}).click();
   await page.getByLabel('Режим валидации').selectOption('rolling');
   await page.getByLabel('Горизонт валидации, периодов').fill('6');
   await page.getByRole('button',{name:'Сравнить модели'}).click();

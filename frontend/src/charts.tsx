@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { init, use } from 'echarts/core';
 import type { EChartsCoreOption } from 'echarts/core';
 import { LineChart, BarChart } from 'echarts/charts';
@@ -19,17 +20,21 @@ const short = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:4});
 const display = (value:number, full:boolean) => full ? String(value) : short.format(value);
 const escapeTip = (value:string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 
-export function Chart({labels, series, label, zoom = true, legend, calendar, units, validation, band, future, forecastName}:{
+export function Chart({labels, series, label, zoom = true, legend, calendar, units, validation, band, future, forecastName, controls}:{
   labels:(string|number)[];series:object[];label:string;zoom?:boolean;legend?:string[];
   calendar?:string[];units?:string;validation?:Map<string,Map<string,ValidationRow>>;band?:[string,string];
-  future?:Result['forecast'];forecastName?:string;
+  future?:Result['forecast'];forecastName?:string;controls?:ReactNode;
 }) {
+  const block=useRef<HTMLDivElement>(null);
   const element = useRef<HTMLDivElement>(null);
   const chart = useRef<ReturnType<typeof init>|null>(null);
   const [from,setFrom]=useState('');
   const [to,setTo]=useState('');
   const [rangeError,setRangeError]=useState('');
   const [full,setFull]=useState(false);
+  const [minY,setMinY]=useState('');
+  const [maxY,setMaxY]=useState('');
+  const [expanded,setExpanded]=useState(false);
   const precision=useRef(false);
   useEffect(()=>{
     const node=element.current!;
@@ -69,15 +74,15 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
       xAxis:{type:'category',data:labels,axisLabel:{hideOverlap:true,color:'#63728a'},axisLine:{lineStyle:{color:'#dce3ee'}}},
       yAxis:{type:'value',scale:true,axisLabel:{color:'#63728a'},splitLine:{lineStyle:{color:'#edf0f5'}}},
       dataZoom:zoom?[
-        {id:'time',type:'inside',xAxisIndex:0,filterMode:'filter'},
-        {type:'slider',xAxisIndex:0,filterMode:'filter',height:18,bottom:12,showDetail:false,brushSelect:false},
+        {id:'time',type:'inside',xAxisIndex:0,filterMode:'filter',zoomOnMouseWheel:'ctrl',moveOnMouseMove:true},
+        {id:'range',type:'slider',xAxisIndex:0,filterMode:'filter',height:18,bottom:12,showDetail:false,brushSelect:true},
         ...(calendar?[{id:'vertical',type:'slider',orient:'vertical',yAxisIndex:0,filterMode:'none',
           width:16,right:8,showDetail:false,brushSelect:false}]:[]),
       ]:[],
       series
     };
     const instance=chart.current!;
-    instance.setOption(option,true);
+    instance.setOption(option,{replaceMerge:['series']});
     if(band){
       const onLegend=(event:unknown)=>{
         const {name,selected}=event as {name:string;selected:Record<string,boolean>};
@@ -87,6 +92,40 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
       return ()=>{instance.off('legendselectchanged',onLegend);};
     }
   },[labels,series,zoom,legend,calendar,units,validation,band,future,forecastName]);
+  useEffect(()=>{
+    const min=minY===''?null:Number(minY), max=maxY===''?null:Number(maxY);
+    if((min!=null&&!Number.isFinite(min))||(max!=null&&!Number.isFinite(max))||
+       (min!=null&&max!=null&&min>=max))return;
+    chart.current?.setOption({yAxis:{min,max}});
+  },[minY,maxY]);
+  useEffect(()=>{
+    const update=()=>setExpanded(document.fullscreenElement===block.current);
+    document.addEventListener('fullscreenchange',update);
+    return ()=>document.removeEventListener('fullscreenchange',update);
+  },[]);
+  useEffect(()=>{
+    if(!calendar)return;
+    const instance=chart.current!;
+    let previous='';
+    const resetOnDateZoom=()=>{
+      const zooms=instance.getOption().dataZoom as {id:string;start:number;end:number}[]|undefined;
+      const horizontal=zooms?.find(option=>option.id==='time');
+      if(!horizontal)return;
+      const current=horizontal.start+':'+horizontal.end;
+      if(previous===current)return;
+      previous=current;
+      if(zooms?.some(option=>option.id==='vertical'&&(option.start!==0||option.end!==100))){
+        instance.dispatchAction({type:'dataZoom',dataZoomId:'vertical',start:0,end:100},{silent:true});
+      }
+    };
+    resetOnDateZoom();
+    instance.on('datazoom',resetOnDateZoom);
+    return ()=>{instance.off('datazoom',resetOnDateZoom);};
+  },[Boolean(calendar)]);
+  const resetY=()=>{
+    setMinY('');setMaxY('');
+    chart.current?.dispatchAction({type:'dataZoom',dataZoomId:'vertical',start:0,end:100});
+  };
   const range=(start:string,end:string,resetVertical=true)=>{
     if(!calendar?.length)return;
     if(start&&end&&start>end){
@@ -118,15 +157,31 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
       link.href=url;link.download='timeseries.png';link.click();
     }
   };
-  return <div className="chart-block">
+  return <div ref={block} className="chart-block">
+    {controls}
     {calendar&&<div className="chart-controls">
       <label>Начальная дата<input type="date" value={from} max={to||undefined} onChange={e=>{setFrom(e.target.value);range(e.target.value,to);}}/></label>
       <label>Конечная дата<input type="date" value={to} min={from||undefined} onChange={e=>{setTo(e.target.value);range(from,e.target.value);}}/></label>
-      {[1,3,5,10].map(years=><button type="button" key={years} onClick={()=>recent(years)}>{years} {years===1?'год':years<5?'года':'лет'}</button>)}
+      {future?.length?<>
+        <button type="button" onClick={()=>{const start=future[0].date.slice(0,10);setFrom(start);setTo('');range(start,'');}}>Только прогноз</button>
+        {[12,24,60].map(n=><button type="button" key={n} onClick={()=>{
+          const start=calendar[Math.max(0,calendar.length-future.length-n)].slice(0,10);
+          setFrom(start);setTo('');range(start,'');
+        }}>Последние {n} + прогноз</button>)}
+      </>:[1,3,5,10].map(years=><button type="button" key={years} onClick={()=>recent(years)}>{years} {years===1?'год':years<5?'года':'лет'}</button>)}
       <button type="button" onClick={()=>{setFrom('');setTo('');range('','',false);}}>Весь период</button>
-      <button type="button" onClick={()=>{setFrom('');setTo('');range('','');}}>Сбросить масштаб</button>
+      <button type="button" onClick={()=>{setFrom('');setTo('');resetY();range('','');}}>Сбросить масштаб</button>
+      {future?.length?<>
+        <label>Минимум Y<input type="number" step="any" value={minY} onChange={e=>setMinY(e.target.value)}/></label>
+        <label>Максимум Y<input type="number" step="any" value={maxY} onChange={e=>setMaxY(e.target.value)}/></label>
+        <button type="button" onClick={resetY}>Автомасштаб Y</button>
+        <button type="button" onClick={()=>void (expanded?document.exitFullscreen():block.current?.requestFullscreen())}>
+          {expanded?'Свернуть график':'Развернуть график'}
+        </button>
+      </>:null}
       <label className="chart-precision"><input type="checkbox" checked={full} onChange={e=>{precision.current=e.target.checked;setFull(e.target.checked);}}/> Полная точность</label>
     </div>}
+    {future?.length?<p className="muted small">Ctrl + колесо меняет масштаб времени. Перетаскивайте график или выделите диапазон на нижнем ползунке. Правый ползунок управляет осью Y.</p>:null}
     {rangeError&&<p role="status" className="muted small">{rangeError}</p>}
     <button className="chart-download" aria-label="Сохранить график в PNG" title="Сохранить график в PNG" onClick={save}><Download size={15}/></button>
     <div ref={element} className="chart" role="img" aria-label={label}/>
@@ -134,6 +189,7 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
 }
 
 export function History({data,result,trend=false,modelName}:{data:Dataset;result?:Result|null;trend?:boolean;modelName?:string}) {
+  const [mode,setMode]=useState('point');
   const future=result?.forecast ?? [];
   const labels=[...data.dates,...future.map(row=>row.date)];
   const pad=Array<number|null>(data.dates.length).fill(null);
@@ -142,18 +198,29 @@ export function History({data,result,trend=false,modelName}:{data:Dataset;result
   if(trend) series.push(line('Линейный тренд',data.trend,{lineStyle:{type:'dashed'}}));
   if(future.length){
     const beforeBoundary=pad.slice(1);
-    const lower=[...beforeBoundary,data.values.at(-1)!,...future.map(row=>row.lower)];
-    const width=[...beforeBoundary,0,...future.map(row=>row.upper-row.lower)];
-    series.push(line('Основание интервала',lower,{stack:'band',stackStrategy:'all',silent:true,lineStyle:{opacity:0},tooltip:{show:false}}));
-    series.push(line('Интервал '+Math.round(result!.confidence*100)+'%',width,{stack:'band',stackStrategy:'all',
-      silent:true,lineStyle:{opacity:0},itemStyle:{color:'#aec8ff'},areaStyle:{color:'#aec8ff',opacity:.65},tooltip:{show:false}}));
+    const lower=[...pad,...future.map(row=>row.lower)];
+    const upper=[...pad,...future.map(row=>row.upper)];
+    const width=[...pad,...future.map(row=>row.upper-row.lower)];
+    if(mode==='band'){
+      const style={stack:'band',stackStrategy:'all',lineStyle:{color:'#7998de',width:1},showSymbol:true,symbolSize:3,z:2};
+      series.push(line('Нижняя граница',lower,style));
+      series.push(line('Интервал',width,{...style,itemStyle:{color:'#7998de'},areaStyle:{color:'#aec8ff',opacity:.15}}));
+    }
+    if(mode==='lines'){
+      const style={lineStyle:{color:'#7998de',type:'dashed',width:1},showSymbol:true,symbolSize:3};
+      series.push(line('Нижняя граница',lower,style),line('Верхняя граница',upper,style));
+    }
     series.push(line(forecastName,[...beforeBoundary,data.values.at(-1)!,...future.map(row=>row.point)],
-      {lineStyle:{color:'#07a296',type:'dashed',width:2},itemStyle:{color:'#07a296'}}));
+      {lineStyle:{color:'#07a296',width:3},itemStyle:{color:'#07a296'},showSymbol:true,symbolSize:5,z:5}));
   }
   const legend=['История',...(trend?['Линейный тренд']:[]),
-    ...(result?[forecastName,'Интервал '+Math.round(result.confidence*100)+'%']:[])];
+    ...(result?[forecastName]:[]),...(mode==='band'?['Интервал']:mode==='lines'?['Нижняя граница','Верхняя граница']:[])];
   return <Chart labels={labels} calendar={labels} series={series} legend={legend} units={data.units} future={future} forecastName={forecastName}
-    band={result?['Основание интервала','Интервал '+Math.round(result.confidence*100)+'%']:undefined}
+    band={mode==='band'?['Нижняя граница','Интервал']:undefined}
+    controls={result&&<div className="fields"><label>Режим прогноза<select aria-label="Режим прогноза" value={mode} onChange={e=>setMode(e.target.value)}>
+      <option value="point">Точечный прогноз</option><option value="band">Прогноз с интервалом</option>
+      <option value="lines">Прогноз с линиями границ</option>
+    </select></label></div>}
     label="График истории и прогноза"/>;
 }
 

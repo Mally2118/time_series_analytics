@@ -28,6 +28,7 @@ test('пояснения показателей согласованы с ряд
   await expect(page.getByText('60',{exact:true})).toBeVisible();
   await nav.getByRole('link',{name:'Прогнозирование'}).click();
   await page.getByLabel('Горизонт, периодов').fill('5');
+  await page.getByText('Дополнительные настройки',{exact:true}).click();
   await page.getByRole('combobox',{name:'Уровень интервала'}).selectOption('0.99');
   await page.getByRole('button',{name:'Построить прогноз'}).click();
   const forecast=page.getByRole('row').filter({hasText:'2000-02-01'});

@@ -6,6 +6,13 @@ from backend import data, engine
 from tests.reference_browser import cases
 
 
+def test_naive_zero_and_nonzero_innovations():
+    fitted = engine.fit("naive", np.array([3., 5., 8.]), None)
+    innovations = np.array([[1., -1.], [2., 4.], [-5., 0.]])
+    assert fitted.simulations(innovations) == pytest.approx(np.array([[9., 7.], [11., 11.], [6., 11.]]))
+    assert fitted.simulations(np.zeros((3, 1)))[:, 0] == pytest.approx(fitted.point(3))
+
+
 @pytest.mark.parametrize("name", ["ses", "holt", "damped_holt", "winters", "damped_winters"])
 def test_fitted_and_bootstrap_recursions(name):
     t = np.arange(60)
@@ -48,7 +55,7 @@ def test_shared_rolling_origins_and_leakage():
     progress = []
     comp = engine.evaluate(series, 12, "rolling", 6, lambda *args: progress.append(args))
     assert len(comp["origins"]) == engine.MAX_ORIGINS
-    assert progress[-1][:2] == (48, 48)
+    assert progress[-1][:2] == (36, 36)
     first_end = comp["split"]
     changed = series.copy()
     changed.iloc[first_end:] += 1000
@@ -70,6 +77,25 @@ def test_damped_fit_uses_the_better_converged_start():
     fitted = engine.fit("damped_holt", quarter, 4)
     assert fitted.optimization["starts"] == 2
     assert fitted.model.sse == pytest.approx(169.2318, abs=.02)
+
+
+def test_residual_windows_are_centered_independently():
+    dates = pd.date_range("2010-01-01", periods=72, freq="MS")
+    values = np.cumsum(np.r_[0, np.tile([7., -4.], 23), np.arange(25)/10])
+    series = pd.Series(values, index=dates)
+    comparison = engine.evaluate(series, 12)
+    args = series, dates.freq, 12, comparison, 6, .95, "naive"
+    full, _ = engine.forecast(*args)
+    recent, paths = engine.forecast(*args, residual_window="24")
+    custom, other = engine.forecast(*args, residual_window="custom", residual_from="2014-01-01", residual_to="2015-12-01")
+    errors = np.diff(values)[-24:]
+    assert recent["details"]["centered"] == pytest.approx(errors-errors.mean())
+    assert recent["details"]["residual_sample"]["count"] == 24
+    assert recent["details"]["residual_sample"]["std"] == pytest.approx(errors.std(ddof=1))
+    assert recent["forecast"] == custom["forecast"]
+    assert paths == pytest.approx(other)
+    assert [r["point"] for r in full["forecast"]] == [r["point"] for r in recent["forecast"]]
+    assert recent["forecast"][-1]["date"] == engine.forecast_end(series, dates.freq, 6)
 
 
 def test_long_extrapolation_is_reported_without_clipping():

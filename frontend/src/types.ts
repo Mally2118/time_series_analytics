@@ -21,17 +21,21 @@ export type Score = {id:Model;excluded?:string;mae?:number;mse?:number;rmse?:num
 export type Comparison = { split:number; scores:Score[]; winner:Model; mode?:'holdout'|'rolling';
   horizon?:number; origins?:string[]; warnings?:string[] };
 export type ValidationSettings = {validationMode?:'holdout'|'rolling'; validationHorizon?:number};
-export type Settings = ValidationSettings & {horizon:number; confidence:number; model:Model|'auto'; seed:number};
+export type Settings = ValidationSettings & {horizon:number; confidence:number; model:Model|'auto'; seed:number;
+  residualWindow?:string;residualFrom?:string;residualTo?:string};
 export type Details = {
   params:Record<string,number>; initial:{level?:number;trend?:number;seasonal?:number[]};
   final:{last:number;level?:number;trend?:number;seasonal?:number[]};
   states:Row[]; sse:number; period:number|null; components:{step:number;base:number;trend:number;seasonal:number;factor?:number}[];
   residual_mean:number; centered:number[]; quantiles:number[]; paths:number;
+  residual_indices?:number[];
+  residual_sample?:{source:string;start:string;end:string;count:number;std:number;variance:number;min:number;max:number;quantiles:number[];
+    requestedStart?:string;requestedEnd?:string};
   residual_sum?:number;
   quantileNeighbors?:{leftRank:number;rightRank:number;weight:number;left:number;right:number}[][];
   optimization?:{method:string;converged:boolean;iterations:number;level:number;trend:number|null;seasonal:number[];
     gridStart?:boolean;starts?:number}|null;
-  diagnostics?:{acf:number[];lag:number;q:number;p:number;cross?:number;total?:number}|null;
+  diagnostics?:{acf:number[];lag:number;q:number;p:number;count?:number;cross?:number;total?:number}|null;
 };
 export type Result = {id:string;model:Model;choice?:Settings['model'];trajectory?:number[];reason:string;mae:number;confidence:number;horizon:number;seed:number;
   forecast:ForecastRow[];details:Details;comparison:Comparison;warnings?:string[]};

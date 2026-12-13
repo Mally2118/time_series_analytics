@@ -90,6 +90,9 @@ class ValidationParams(BaseModel):
 
 
 class ForecastParams(ValidationParams):
+    residualWindow: Literal["all", "24", "36", "60", "custom"] = "all"
+    residualFrom: str = ""
+    residualTo: str = ""
     horizon: int = Field(ge=1, le=engine.MAX_HORIZON, strict=True)
     confidence: Literal[0.8, 0.9, 0.95, 0.99] = 0.95
     model: Literal["auto", "naive", "holt", "winters", "ses", "damped_holt", "damped_winters"] = "auto"
@@ -238,6 +241,7 @@ def predict(params: ForecastParams, request: Request, response: Response):
                 *dataset, comp, horizon=params.horizon,
                 confidence=params.confidence, choice=params.model, seed=params.seed,
                 bounds=(record["analysis"]["lowerBound"], record["analysis"]["upperBound"]),
+                residual_window=params.residualWindow, residual_from=params.residualFrom, residual_to=params.residualTo,
             )
         except (OverflowError, pd.errors.OutOfBoundsDatetime) as exc:
             raise ValueError("Горизонт выходит за пределы допустимых дат.") from exc
@@ -247,6 +251,13 @@ def predict(params: ForecastParams, request: Request, response: Response):
             del record["results"][next(iter(record["results"]))]
         record["results"][result["id"]] = result, histograms, signature
         return {**result, "comparison": comp}
+
+
+@app.get("/api/forecast-end")
+def forecast_end(request: Request, response: Response, horizon: int):
+    with session(request, response) as record:
+        series, offset, _ = require(record, "dataset", "Подтвердите загрузку ряда.")
+        return {"date": engine.forecast_end(series, offset, horizon)}
 
 
 def get_result(record, key):

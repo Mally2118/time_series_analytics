@@ -82,7 +82,7 @@ export async function browserApi(url:string,init?:RequestInit){
     if(!result)throw new Error('Расчёт недоступен.');
     return {histogram:result.histograms[Number(params.step)-1]};
   }
-  return request(path,body);
+  return request(path,{...params,...body});
 }
 
 export async function downloadResult(result:Result,kind:string){

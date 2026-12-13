@@ -31,3 +31,6 @@
 .chart-block:has(.chart-controls) .chart-download{position:static;display:flex;margin-left:auto}
 .chart-tooltip{font-size:.77rem!important;line-height:1.35!important}
 ul.notice{display:grid;padding-left:34px}
+.chart-block:fullscreen{background:#fff;padding:1rem;overflow:auto;display:flex;flex-direction:column}
+.chart-block:fullscreen .chart{flex:1;min-height:320px}
+.chart-controls input[type="number"]{display:block;width:7rem}

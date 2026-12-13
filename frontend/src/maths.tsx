@@ -116,7 +116,8 @@ export function Mathematics({result,config,data,busy,onModel}:{result:Result;con
   const y=fmt(t.actual), fitted=fmt(t.point), nextLevel=fmt(t.level);
   const predHelp=forecastHelp(result,step-1);
   const stateHelp=modelHelp(result,history);
-  const residualRows=d.states.map((r,i)=>({r,i})).filter(({r})=>r.error!=null);
+  const residualRows=d.residual_indices?.map(i=>({r:d.states[i],i}))??
+    d.states.map((r,i)=>({r,i})).filter(({r})=>r.error!=null);
   return <>
     <Panel title="Модель и прогнозный период"><div className="fields">
     <label><span>Модель <MetricHelp help={predHelp['Модель']}/></span><select aria-label="Модель" value={result.model} disabled={busy} onChange={e=>onModel(e.target.value as Model)}>
