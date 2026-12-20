@@ -92,7 +92,7 @@ function App(){
           const {data}=saved;
           const settings=saved.version===3?saved.settings:{...saved.settings,
             model:'auto' as const,validationMode:'walk' as const,validationHorizon:null,learningWindow:'auto' as const};
-          const current=(comp?:Comparison|null)=>comp?.key?.[6]==='economy-v2';
+          const current=(comp?:Comparison|null)=>comp?.key?.[6]==='economy-v3';
           const comparison=current(saved.comparison)?saved.comparison:null;
           const result=current(saved.result?.comparison)?saved.result:null;
           const audit=current(saved.audit?.comparison)?saved.audit:null;
@@ -245,7 +245,8 @@ function App(){
   if(page==='overview'){
     content=<>
       <section className="intro">
-        <div><h2>Рабочее пространство</h2><p>Загрузите временной ряд, сравните эконометрические модели и получите прогноз с оценкой неопределённости.</p></div>
+        <div><h2>Рабочее пространство</h2><p>Загрузите временной ряд, сравните эконометрические модели и получите прогноз с оценкой неопределённости.</p>
+          <a href="./guide.pdf" download>Как получить первый прогноз (PDF)</a></div>
         <button className="primary" onClick={()=>go('upload')}><UploadCloud size={18}/> Загрузить данные</button>
       </section>
       {data&&<SeriesMetrics data={data}/>}
@@ -324,7 +325,7 @@ function App(){
         ['Возможный сезонный цикл',s.period],['Календарная сетка',s.freq]]}/>
         <p className="muted">Календарный цикл задаёт возможную длину сезона. Его наличие в данных оценивают по графикам и качеству прогноза.</p>
       </Panel>
-      <Panel title="Исходный ряд и линейный тренд" extra={<span className="muted small">{fmt(active.slope)} за период <MetricHelp help={seriesExplanations['Наклон']}/></span>}><History data={active} trend/>
+      <Panel title="Исходный ряд и тренды" extra={<span className="muted small">Линейный наклон {fmt(active.slope)} за период <MetricHelp help={seriesExplanations['Наклон']}/></span>}><History data={active} trend/>
         {active.diagnostics&&<>
           <p>МНК: ŷ(t) = {fmt(active.diagnostics.intercept)} <MetricHelp help={seriesExplanations['Свободный член']}/> + ({fmt(active.slope)}) <MetricHelp help={seriesExplanations['Наклон']}/> × t, где первый период имеет t = 0.</p>
           <p>R² <MetricHelp help={seriesExplanations['R²']}/> = {fmt(active.diagnostics.r2)}. Это доля разброса ряда, объяснённая линейным трендом. Для постоянного ряда показатель не определён.</p>

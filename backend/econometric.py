@@ -36,18 +36,34 @@ class Specification:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", ConvergenceWarning)
             warnings.filterwarnings("ignore", message=".*starting .* parameters.*")
-            model = SARIMAX((x-center)/scale, order=self.order, seasonal_order=self.seasonal,
-                            trend="c", simple_differencing=False).fit(disp=False, maxiter=40)
+            normalized = (x-center)/scale
+            estimator = SARIMAX(normalized, order=self.order, seasonal_order=self.seasonal,
+                                trend="c", simple_differencing=False)
+            # Conditional Gaussian MLE for a random walk with drift. A numerical
+            # optimizer often fails at the zero-variance boundary of geometric data.
+            analytic = self.transform == "log" and self.order == (0,1,0) and not any(self.seasonal)
+            if analytic:
+                increments = np.diff(normalized)
+                variance = max(float(increments.var()), np.finfo(float).eps**2)
+                model = estimator.filter([increments.mean(), variance])
+            else:
+                model = estimator.fit(disp=False, maxiter=40)
         k = len(model.params)
         n = model.nobs_effective
-        if (not model.mle_retvals.get("converged") or n <= k+1 or not np.isfinite(model.aic)
+        if ((not analytic and not model.mle_retvals.get("converged")) or n <= k+1 or not np.isfinite(model.aic)
                 or not np.isfinite(model.forecast(2)).all()
                 or any(np.abs(roots).min(initial=np.inf) <= 1 for roots in (model.arroots, model.maroots))):
             raise ValueError("Оптимизация не сошлась или решение неустойчиво.")
+        # Tiny innovations can be treated as singular by the filter.
+        # Evaluate the likelihood directly on the n first differences.
+        llf = float(model.llf)
+        if analytic:
+            llf = -.5*n*(np.log(2*np.pi*variance)+increments.var()/variance)
+        aic = 2*k-2*llf
         spec = dict(transform=self.transform, order=list(self.order), seasonal=list(self.seasonal),
                     ar=model.arparams.tolist(), ma=model.maparams.tolist(),
                     seasonalAr=model.seasonalarparams.tolist(), seasonalMa=model.seasonalmaparams.tolist(),
-                    aic=float(model.aic), aicc=float(model.aic+2*k*(k+1)/(n-k-1)), llf=float(model.llf), k=k,
+                    aic=float(aic), aicc=float(aic+2*k*(k+1)/(n-k-1)), llf=float(llf), k=k,
                     scale=scale, center=center, intercept=float(model.params[0]),
                     coefficients=model.params.tolist(), adf=[])
         return EconomicFit(y,model,None,scale,center,spec,self)
@@ -225,7 +241,7 @@ def calibrate(values,start,stop,steps,period,indicator,window,history_grid,combi
     options = []
     if combination and len(sizes)>1:
         equal = np.full(len(sizes),1/len(sizes))
-        epsilon = max(float(np.max(errors))*1e-8,np.finfo(float).eps)
+        epsilon = max(float(np.max(errors))*1e-8,np.finfo(float).tiny)
         inverse = 1/(errors+epsilon)
         options = [("equal",equal),("inverse",inverse/inverse.sum()),
                    ("mae",ensemble_weights(train_matrix,train.ravel()))]
@@ -233,14 +249,14 @@ def calibrate(values,start,stop,steps,period,indicator,window,history_grid,combi
     method = "single"
     if tried:
         winner = min(range(len(tried)),key=lambda i:tried[i]["mae"])
-        if tried[winner]["mae"] < best_check-1e-9 and np.count_nonzero(options[winner][1]>1e-9)>1:
+        if tried[winner]["mae"] < best_check*(1-1e-9) and np.count_nonzero(options[winner][1]>1e-9)>1:
             method,weights = options[winner]
     bias = float(np.mean(train.ravel()-train_matrix @ weights))
     checks = test.ravel()-test_matrix @ weights
     # A constant correction must improve a disjoint block and preserve positivity for log models.
     corrected = float(np.mean(np.abs(checks-bias)))
     uncorrected = float(np.mean(np.abs(checks)))
-    applied = bool(correction and form.transform != "log" and bias*checks.mean()>0 and corrected < uncorrected-1e-9)
+    applied = bool(correction and form.transform != "log" and bias*checks.mean()>0 and corrected < uncorrected*(1-1e-9))
     summary = dict(method=method, horizon=depth, tuning=len(tuning), checking=len(checking),
                    singleMAE=base, bestSingleValidationMAE=best_check, blendScores=tried, validationMAE=uncorrected,
                    bias=bias,biasMAE=corrected,biasApplied=applied)

@@ -752,7 +752,7 @@ def compare_window(series, offset, period, params, cached=None, progress=None, e
     ensemble = economics is None and bool(params.get("ensemble") or params.get("model")=="ensemble")
     key = [mode,horizon,start,end,window,ensemble]
     if economics is not None:
-        key.append("economy-v2")
+        key.append("economy-v3")
     if cached and cached.get("key") == key:
         return cached,series.iloc[start:end]
     selected = series.iloc[start:end]

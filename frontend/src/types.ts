@@ -79,11 +79,13 @@ export async function api<T>(url:string, init?:RequestInit):Promise<T> {
 export const post = (body?:unknown):RequestInit => body === undefined ? {method:'POST'} :
   {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
 export const metricNumber = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
-export const chartNumber = new Intl.NumberFormat('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const decimal = new Intl.NumberFormat('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const scientific = (n:number) => n !== 0 && (Math.abs(n) < 0.005 || Math.abs(n) >= 1e10);
+export const chartNumber = {format:(n:number)=>scientific(n)?n.toExponential(3):decimal.format(n)};
 export const fmt = (n:Cell|undefined) => {
   if (n == null) return '—';
   if (typeof n === 'string') return n;
-  if (n !== 0 && (Math.abs(n) < 0.005 || Math.abs(n) >= 1e10)) return n.toExponential(2);
+  if (scientific(n)) return n.toExponential(3);
   return metricNumber.format(n);
 };
 

@@ -185,11 +185,11 @@ def prepare(frame, date_col, value_col, requested=None, header=1, allow_gaps=Fal
     if len(frame) < 8:
         raise ValueError("Нужно не менее 8 наблюдений.")
     dates = frame[date_col].map(parse_date)
-    numeric = frame[value_col].astype(str).str.strip()
+    numeric = frame[value_col].astype(str).str.strip().str.translate(
+        str.maketrans({"−": "-", "е": "e", "Е": "E"}))
     grouped = numeric.str.fullmatch(r"[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?")
     numeric.loc[grouped] = numeric.loc[grouped].str.replace(r"[ \u00a0\u202f]", "", regex=True)
-    values = pd.to_numeric(numeric.str.replace(",", ".", regex=False),
-                           errors="coerce")
+    values = pd.to_numeric(numeric.str.replace(",", ".", regex=False), errors="coerce")
     issues = []
     for label, raw, bad in [
         ("некорректные или пустые даты (для неоднозначных дат используйте ГГГГ-ММ-ДД)", frame[date_col], dates.isna()),

@@ -116,7 +116,7 @@ export function Chart({labels, series, label, zoom = true, legend, calendar, uni
       }},
       toolbox:{top:0,right:0,feature:zoom&&!calendar?{restore:{title:'Сбросить масштаб'}}:{}},
       xAxis:{type:'category',data:labels,axisLabel:{hideOverlap:true,color:'#63728a'},axisLine:{lineStyle:{color:'#dce3ee'}}},
-      yAxis:{type:'value',scale:true,axisLabel:{color:'#63728a'},splitLine:{lineStyle:{color:'#edf0f5'}}},
+      yAxis:{type:'value',scale:true,axisLabel:{color:'#63728a',formatter:(v:number)=>String(v)},splitLine:{lineStyle:{color:'#edf0f5'}}},
       dataZoom:zoom?[
         {id:'time',type:'inside',xAxisIndex:0,filterMode:'filter',zoomOnMouseWheel:'ctrl',moveOnMouseMove:true},
         {id:'range',type:'slider',xAxisIndex:0,filterMode:'filter',height:18,bottom:12,showDetail:false,brushSelect:true},
@@ -247,7 +247,19 @@ export function History({data,result,trend=false,modelName}:{data:Dataset;result
   const pad=Array<number|null>(data.dates.length).fill(null);
   const forecastName=modelName?'Прогноз · '+modelName:'Прогноз';
   const series:object[]=[line('История', data.values, {sampling:'minmax',...(result ? {markLine:boundary(data.dates.at(-1)!)}:{})})];
+  const growth=useMemo(()=>{
+    if(!trend || !data.values.every(v=>v>0)) return null;
+    const logs=data.values.map(Math.log);
+    const mid=(logs.length-1)/2;
+    const mean=logs.reduce((a,b)=>a+b,0)/logs.length;
+    const rate=logs.reduce((s,v,i)=>s+(i-mid)*(v-mean),0)/logs.reduce((s,_,i)=>s+(i-mid)**2,0);
+    const curve=logs.map((_,i)=>Math.exp(mean+rate*(i-mid)));
+    if(!curve.every(v=>Number.isFinite(v)&&v>0)) return null;
+    const mae=(fit:number[])=>fit.reduce((s,v,i)=>s+Math.abs(v-data.values[i]),0)/fit.length;
+    return {curve,rate,expError:mae(curve),linearError:mae(data.trend)};
+  },[trend,data]);
   if(trend) series.push(line('Линейный тренд',data.trend,{lineStyle:{type:'dashed'}}));
+  if(growth) series.push(line('Экспоненциальный тренд',growth.curve,{lineStyle:{type:'dotted',width:3}}));
   if(future.length){
     const beforeBoundary=pad.slice(1);
     const lower=[...pad,...future.map(row=>row.lower)];
@@ -267,10 +279,12 @@ export function History({data,result,trend=false,modelName}:{data:Dataset;result
   }
   if(data.repairs?.length)series.push(restoredMarkers(data));
   const legend=['История',...(data.repairs?.length?[repairedName]:[]),...(trend?['Линейный тренд']:[]),
-    ...(result?[forecastName]:[]),...(mode==='band'?['Интервал']:mode==='lines'?['Нижняя граница','Верхняя граница']:[])];
+    ...(growth?['Экспоненциальный тренд']:[]),...(result?[forecastName]:[]),...(mode==='band'?['Интервал']:mode==='lines'?['Нижняя граница','Верхняя граница']:[])];
   return <Chart labels={labels} calendar={labels} series={series} legend={legend} units={data.units} future={future} forecastName={forecastName} repairs={data.repairs}
     band={mode==='band'?['Нижняя граница','Интервал']:undefined}
-    controls={result&&<div className="fields"><label>Режим прогноза<select aria-label="Режим прогноза" value={mode} onChange={e=>setMode(e.target.value)}>
+    controls={growth?<p className="muted small">Экспоненциальный тренд по логарифмам ряда даёт изменение {short.format(100*Math.expm1(growth.rate))}% за период.
+      Средняя ошибка описания истории для экспоненты {short.format(growth.expError)}, для прямой {short.format(growth.linearError)}.
+      Точность прогноза проверяется отдельно.</p>:result&&<div className="fields"><label>Режим прогноза<select aria-label="Режим прогноза" value={mode} onChange={e=>setMode(e.target.value)}>
       <option value="point">Точечный прогноз</option><option value="band">Прогноз с интервалом</option>
       <option value="lines">Прогноз с линиями границ</option>
     </select></label></div>}
