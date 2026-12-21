@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FormEvent, ReactNode } from 'react';
-import { Activity, BarChart3, BookOpen, Calculator, CalendarDays, Database, FileSpreadsheet, Gauge, LineChart, TrendingUp, UploadCloud } from 'lucide-react';
+import { Activity, BarChart3, BookOpen, Calculator, Database, FileSpreadsheet, Gauge, LineChart, TrendingUp, UploadCloud } from 'lucide-react';
+import { DemoPreview } from './DemoPreview';
 import '@fontsource-variable/manrope';
 import 'katex/dist/katex.min.css';
 import './style.css';
@@ -187,10 +188,9 @@ function App(){
       setAudit(next);
     });
   };
-  const demoButtons = config?.demos.map((item,i)=>{
-    const Icon=[TrendingUp,CalendarDays,Activity][i%3];
-    return <button className="demo-button" key={item.id} disabled={!!busy} onClick={()=>void demo(item.id)}>
-      <span className="demo-icon"><Icon size={20}/></span><span>{item.name}</span>
+  const demoButtons = config?.demos.map(item=>{
+    return <button className="demo-button" aria-label={item.name} key={item.id} disabled={!!busy} onClick={()=>void demo(item.id)}>
+      <DemoPreview {...item}/>
     </button>;
   });
   const forecastExplanations=result?forecastHelp(result,Math.min(forecastStep,result.forecast.length-1)):{};
@@ -244,20 +244,17 @@ function App(){
   let content:ReactNode;
   if(page==='overview'){
     content=<>
-      <section className="intro">
-        <div><h2>Рабочее пространство</h2><p>Загрузите временной ряд, сравните эконометрические модели и получите прогноз с оценкой неопределённости.</p>
-          <a href="./guide.pdf" download>Как получить первый прогноз (PDF)</a></div>
-        <button className="primary" onClick={()=>go('upload')}><UploadCloud size={18}/> Загрузить данные</button>
-      </section>
       {data&&<SeriesMetrics data={data}/>}
       {result&&config&&<Metrics help={{...forecastExplanations,'MAE на проверке':scoreHelp('mae',resultScore),...(sampleExplanations?{'Горизонт':sampleExplanations.horizon}:{})}} items={[[ 'Модель',config.models[result.model]],['MAE на проверке',result.mae],
         ['Горизонт',result.horizon],['Уровень интервала',Math.round(result.confidence*100)+'%']]}/>}
-      <Panel title="Динамика временного ряда">
-        {data?<History data={scoped(result?.comparison)} result={result} modelName={result&&config?config.models[result.model]:undefined}/>:<Empty go={()=>go('upload')}/>}
-      </Panel>
-      <Panel title="Демонстрационные данные">
+      {data&&<Panel title="Динамика временного ряда">
+        <History data={scoped(result?.comparison)} result={result} modelName={result&&config?config.models[result.model]:undefined}/>
+      </Panel>}
+      <section className="examples">
+        <div className="panel-head"><h2>Демонстрационные данные</h2>
+          <a href="./guide.pdf" download>Как получить первый прогноз (PDF)</a></div>
         <div className="demos">{demoButtons}</div>
-      </Panel>
+      </section>
     </>;
   }else if(page==='upload'){
     content=<>
@@ -494,7 +491,9 @@ function App(){
     <div className="workspace">
       <header className="top"><span>{descriptor[1]}</span><div className="dataset" title={data?.name}><i className={data?'loaded':''}/>{data?.name??'Данные не загружены'}</div></header>
       <main>
-        <div className="page-title"><h1>{page==='overview'?'TimeSeries Analytics':descriptor[1]}</h1><p>{descriptor[3]}</p></div>
+        <div className="page-title"><div><h1>{page==='overview'?'TimeSeries Analytics':descriptor[1]}</h1><p>{descriptor[3]}</p></div>
+          {page==='overview'&&<button className="primary" onClick={()=>go('upload')}><UploadCloud size={18}/> Загрузить данные</button>}
+        </div>
         {busy&&<div role="status" className="notice"><div className="spinner"/>{busy}
           {browserMode&&lock.current&&<button onClick={()=>cancelClient()}>Отменить</button>}</div>}
         {browserMode&&data&&<div><button disabled={!!busy} onClick={()=>{
